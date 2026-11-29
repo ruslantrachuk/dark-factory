@@ -349,6 +349,16 @@ class PluginSkillsTest(unittest.TestCase):
             found += [f"{path}: {m.group(0)}" for m in bare.finditer(text)]
         self.assertEqual(found, [], "pin the package: uvx <pkg>@<version>, pipx run <pkg>==<version>")
 
+    def test_release_notes_find_a_merge_whatever_its_subject_says_after_the_number(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import release_notes
+        subjects = ["Merge pull request #156 from o/feat/join-announce",
+                    "Merge pull request #161: verify review evidence",  # the subject edited at merge time
+                    "Merge pull request #16",
+                    "Merge branch 'main' into feat/x", "Merge pull request #abc"]
+        found = [int(m.group(1)) for s in subjects if (m := release_notes.MERGE.match(s))]
+        self.assertEqual(found, [156, 161, 16])
+
     def test_release_notes_collect_the_upgrade_sections(self):
         sys.path.insert(0, str(ROOT / "scripts"))
         import release_notes
