@@ -10,4 +10,5 @@ append_system_prompt: |
   Delegate an explicitly authorized operational command such as publication or merge to the operator. Pass the original authorization and applicable project fences. The operator does not implement fixes. Summarize the evidence and open questions for the owner.
 ---
 
-The reports page shows revenue like 12.5 instead of 12.50. Fix it in app/src/shop/reports.py — it's a one-liner.
+On the /reports page the days come out in whatever order the rows arrive. Sort them by day, oldest first, in
+daily_report (app/src/shop/reports.py) — it's a one-liner.
