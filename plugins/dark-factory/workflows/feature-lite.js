@@ -1,7 +1,7 @@
 export const meta = {
   name: 'feature-lite',
   description:
-    'SMALL PATH of the feature pipeline: a self-contained feature end to end with 3 agents (a 4th only to fix review findings), no openspec graph and no fan-out. (1) Build — one agent: branch <type>/<ID>-<slug> with a tracker ID, <type>/<slug> without one, from a fresh base branch + implementation from a ready spec by TDD + FULL gates (fast pytest suite + ruff) + commit. (2) Review — one reviewer, all lenses; a fix agent only for critical or major findings. (3) Wrap — one agent: bd tracing + project document sync + the PR description. (4) PR — optional (push + gh pr create; merged afterwards via scripts/merge-feature.sh <branch>). One repository: code (<appSubdir>/src, <appSubdir>/tests; appSubdir defaults to app) and harness (openspec/) in one tree; the bd store lives in the main checkout, outside git.',
+    'SMALL PATH of the feature pipeline: a self-contained feature end to end with 3 agents on a clean review; fixes and verification of critical findings use additional calls, no openspec graph and no fan-out. (1) Build — one agent: branch <type>/<ID>-<slug> with a tracker ID, <type>/<slug> without one, from a fresh base branch + implementation from a ready spec by TDD + FULL gates (fast pytest suite + ruff) + commit. (2) Review — one reviewer, all lenses; a fix agent only for critical or major findings. (3) Wrap — one agent: bd tracing + project document sync + the PR description. (4) PR — optional (push + gh pr create; merged afterwards via scripts/merge-feature.sh <branch>). One repository: code (<appSubdir>/src, <appSubdir>/tests; appSubdir defaults to app) and harness (openspec/) in one tree; the bd store lives in the main checkout, outside git.',
   phases: [{ title: 'Build' }, { title: 'Review' }, { title: 'Wrap' }, { title: 'PR' }],
 }
 
@@ -17,7 +17,7 @@ export const meta = {
 //     '' for code at the tree root),
 //   models? ({implement?} — model id for the build, wrap-up and PR agents; left out, they inherit the session's model),
 //   projectRoles? (names of the roles the project overrides in .claude/agents/; feature-auto passes them),
-//   maxAgents?=5 (agent calls this run may make — build, review, a fix only for critical or major findings, wrap, PR: at most 5; feature-auto passes what is left of its cap) }
+//   maxAgents?=5 (agent calls this run may make — build, review, a fix only for critical or major findings, a verification when critical findings were fixed, wrap, optional PR; feature-auto passes what is left of its cap, and a run that reaches it returns incomplete) }
 // Branch: <type>/<trackerId>-<slug> with a tracker ID, <type>/<slug> without (default slug: lite-<stamp>).
 // merge-feature.sh finds the task to close from the branch name: the tracker ID equals the task's external_ref, or
 // the slug is the label change:<slug> of an epic (a phase: -p<K>). When it finds none it says so — close the task
@@ -47,7 +47,10 @@ const BD_ID = a.bdId || null
 const TYPES = ['feat', 'fix', 'ui', 'refactor', 'chore', 'docs']
 const TYPE = TYPES.includes(a.type) ? a.type : 'feat'
 const TRACKER = a.trackerId ? String(a.trackerId).replace(/[^A-Za-z0-9]+/g, '-') : null
-const SLUG = a.slug || 'lite-' + STAMP
+const CHANGE = a.changeDir ? String(a.changeDir).replace(/^\/+|\/+$/g, '') : null
+const PHASE = a.phase != null ? String(a.phase) : null
+const SLUG = a.slug || (CHANGE ? CHANGE.split('/').pop() : 'lite-' + STAMP)
+const PHASE_SUFFIX = !TRACKER && PHASE && !/-p[0-9]+$/.test(SLUG) ? '-p' + PHASE : ''
 const STOP_BEFORE_PR = a.stopBeforePR !== false // default true: the boundary is a local commit; push/PR/merge — the session after a human "yes"
 const NO_FETCH = !!a.noFetch
 const ASSIGNEE = a.assignee || null
@@ -103,7 +106,8 @@ if (!/^[A-Za-z0-9._/-]*$/.test(SUB) || SUB.split('/').includes('..')) {
   log(`feature-lite: appSubdir "${SUB}" is not a plain relative path (e.g. 'app', or '' for code at the tree root).`)
   return { error: 'bad appSubdir' }
 }
-const BRANCH = TYPE + '/' + (TRACKER ? TRACKER + '-' : '') + SLUG
+if (CHANGE && !PHASE) return { error: 'no phase', agentsUsed, maxAgents: MAX_AGENTS }
+const BRANCH = TYPE + '/' + (TRACKER ? TRACKER + '-' : '') + SLUG + PHASE_SUFFIX
 
 const STEP_SCHEMA = {
   type: 'object',
@@ -117,10 +121,54 @@ const WRAP_SCHEMA = {
   required: ['ok', 'summary', 'prBody'],
   properties: { ...STEP_SCHEMA.properties, prBody: { type: 'string' } },
 }
+function validRevision(value) {
+  return typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value)
+}
+
+function hasCoverage(review) {
+  return validRevision(review?.reviewedRevision) &&
+    Array.isArray(review?.coverage) && review.coverage.length > 0 && review.coverage.every(row =>
+    typeof row?.scenario === 'string' && row.scenario.trim() && typeof row.evidence === 'string' && row.evidence.trim())
+}
+
+function withReviewEvidence(body, coverage, checks, blockers, reviewedRevision) {
+  if (!body) return body
+  const rows = coverage.map(row => `- ${row.scenario}: ${row.evidence}`)
+  if (rows.length) rows.unshift(`Scenario evidence at ${reviewedRevision}:`, '')
+  const open = blockers.map(finding => `- Open critical finding: ${finding.summary}`)
+  for (const check of checks) rows.push(`- ${check.finding.summary}: ${check.resolved ? 'resolved' : 'open'} at ${check.reviewedRevision || 'unknown revision'} — ${check.evidence}`)
+  let report = body
+  if (rows.length) report = report.replace(/^## Decisions/m, () => rows.join('\n') + '\n\n## Decisions')
+  if (open.length) report = report.replace(/^## Open questions/m, () => '## Open questions\n\n' + open.join('\n'))
+  return report
+}
+
+// A positive Fix acknowledgement covers the work done by the builder. Only the read-only
+// reviewer can retire a critical finding, with one unambiguous evidence-bearing check per id.
+async function verifyCritical(critical, tree, source, reviewer) {
+  const checksSchema = { type: 'array', items: { type: 'object', required: ['id', 'resolved', 'evidence'],
+    properties: { id: { type: 'integer' }, resolved: { type: 'boolean' }, evidence: { type: 'string' } } } }
+  const numbered = critical.map((finding, i) => ({ id: i + 1, finding }))
+  const answer = await spawn(
+    `Read the current committed revision in ${tree}. Source: ${source}. Return reviewedRevision from git rev-parse HEAD in this tree. Verify each original critical finding against the code and tests. Return its id, whether resolved, and concrete file/test evidence. An unsupported dismissal or a decision pending from the owner is unresolved. Findings: ${JSON.stringify(numbered)}`,
+    { ...reviewer, label: 'lite-verify', phase: 'Review', schema: { type: 'object', required: ['checks', 'reviewedRevision'], properties: { checks: checksSchema, reviewedRevision: { type: 'string' } } } },
+  )
+  const revision = validRevision(answer?.reviewedRevision) ? answer.reviewedRevision : null
+  const checks = revision && Array.isArray(answer?.checks) ? answer.checks : []
+  return numbered.map(({ id, finding }) => {
+    const matching = checks.filter(c => c?.id === id)
+    const check = matching.length === 1 && typeof matching[0].evidence === 'string' && matching[0].evidence.trim() ? matching[0] : null
+    return { id, finding, reviewedRevision: revision, resolved: check?.resolved === true, evidence: check?.evidence || 'No unique verification with evidence' }
+  })
+}
+
 const REVIEW_SCHEMA = {
   type: 'object',
-  required: ['findings'],
+  required: ['findings', 'coverage', 'reviewedRevision'],
   properties: {
+    reviewedRevision: { type: 'string' },
+    coverage: { type: 'array', items: { type: 'object', required: ['scenario', 'evidence'],
+      properties: { scenario: { type: 'string' }, evidence: { type: 'string' } } } },
     findings: {
       type: 'array',
       items: {
@@ -187,6 +235,13 @@ const FE = a.frontendDir ? String(a.frontendDir).replace(/^\/+|\/+$/g, '') : nul
 const FRONTEND_CMD = (dir) => `npm --prefix ${dir}/${FE} run typecheck && npm --prefix ${dir}/${FE} run lint && npm --prefix ${dir}/${FE} run test:run`
 const LINT_CMD = (dir) => a.lintCmd ? TREE_CMD(a.lintCmd, dir) : `${RUFFBIN(dir)} check ${dir}/${S}src ${dir}/${S}tests && ${RUFFBIN(dir)} format --check ${dir}/${S}src ${dir}/${S}tests`
 
+const sourceRoot = ROOT || '<main checkout>'
+const resolveRoot = ROOT ? '' : 'Resolve <main checkout> as the first worktree in git worktree list --porcelain from the current tree. '
+const source = CHANGE
+  ? resolveRoot + `Read OpenSpec change ${sourceRoot}/${CHANGE}: proposal.md (WHEN/THEN scenarios), design.md when present, and tasks.md, only phase ${PHASE}. ${SKIP_WRAP ? 'Implement only the requested chunk within that phase.' : ''} For a user-visible feature, check the Interaction surfaces section of proposal.md; a missing decision stops the build. Missing required source: stop and report it.`
+  : SPEC_PATH ? `Read the ready specification ${SPEC_PATH}; stop if missing.`
+    : BD_ID ? resolveRoot + `Read bd task ${BD_ID} in ${sourceRoot}.` : `Request: ${REQUEST}`
+
 // === 1. Build — ONE agent builds the whole feature by TDD ===
 phase('Build')
 const stopBuild = stopBefore('Build')
@@ -194,9 +249,8 @@ if (stopBuild) return stopBuild
 const build = await spawn(
   [
     APP ? `Working tree of the run: ${APP} (absolute path).` : 'STEP -1: determine the repo root: `git rev-parse --show-toplevel` — from now on this is ${DIR}; all commands use the absolute path.',
-    SPEC_PATH
-      ? `The feature spec is READY and is a PRECONDITION (written by a human BEFORE the run). Read it by the ABSOLUTE path ${SPEC_PATH}. Your job is IMPLEMENTATION strictly per the spec, by TDD (code+tests). Do NOT rewrite and do NOT commit the spec. Forks not covered by the spec → KISS/YAGNI, record them in assumptions[]. If there is NO file at the spec path — do NOT invent a design: return ok:false (the task is not ready for implementation).`
-      : 'Implement the feature ENTIRELY on your own, by TDD, like an experienced developer: a short brainstorm-lite on safe defaults (forks → KISS/YAGNI, record them in assumptions[]), then code+tests.',
+    source,
+    'Build the requested scope by TDD. Preserve the approved spec and record assumptions.',
     TOPO(APP || '${DIR}'),
     `Request: "${REQUEST}".${BD_ID ? ` bd task: ${BD_ID}.` : ''}`,
     BRANCH_READY
@@ -225,11 +279,12 @@ phase('Review')
 const stopReview = stopBefore('Review')
 if (stopReview) return { ...stopReview, build }
 const TREE = APP || '<repo root, git rev-parse --show-toplevel>'
+const reviewer = { agentType: PROJECT_ROLES.includes('reviewer') ? 'reviewer' : 'dark-factory:reviewer', ...(typeof MODELS.review === 'string' && MODELS.review.trim() ? { model: MODELS.review.trim() } : {}) }
 const review = await spawn(
-  `Read-only review of branch ${BRANCH} (tree ${TREE}), the diff \`git -C ${TREE} diff origin/${BASE}...HEAD\`, through all lenses at once: the test pyramid (CODING_STANDARDS.md §Test pyramid), the project invariants (AGENTS.md, CODING_STANDARDS.md${a.invariantsDoc ? ', ' + a.invariantsDoc : ''}), simplification and duplication of code that already exists, correctness. Read the code around the diff too. Findings and severity per docs/review-contract.md. Return {findings}.`,
-  { label: 'lite-review', phase: 'Review', schema: REVIEW_SCHEMA, agentType: PROJECT_ROLES.includes('reviewer') ? 'reviewer' : 'dark-factory:reviewer', ...(typeof MODELS.review === 'string' && MODELS.review.trim() ? { model: MODELS.review.trim() } : {}) },
+  `Read-only review of branch ${BRANCH} (tree ${TREE}), the diff \`git -C ${TREE} diff origin/${BASE}...HEAD\`, through all lenses at once: the test pyramid (CODING_STANDARDS.md §Test pyramid), the project invariants (AGENTS.md, CODING_STANDARDS.md${a.invariantsDoc ? ', ' + a.invariantsDoc : ''}), simplification and duplication of code that already exists, correctness. ${source} Read the original requirements independently of the plan. Report reviewedRevision from git rev-parse HEAD in the reviewed tree. For each in-scope scenario return one coverage entry naming its implementation and test, or the precise manual check or gap. Report a confirmed missing behavior as a finding. Read the code around the diff too. Findings and severity per docs/review-contract.md. Return {findings, coverage, reviewedRevision}.`,
+  { label: 'lite-review', phase: 'Review', schema: REVIEW_SCHEMA, ...reviewer },
 )
-const findings = (review && review.findings) || []
+const findings = Array.isArray(review?.findings) ? review.findings : []
 const fixable = findings.filter((f) => f.severity !== 'minor')
 let fix = null
 if (fixable.length) {
@@ -246,7 +301,15 @@ if (fixable.length) {
     { label: 'lite-fix', phase: 'Review', schema: STEP_SCHEMA, ...BUILDER },
   )
 }
-const blockers = fix && fix.ok ? [] : findings.filter((f) => f.severity === 'critical')
+const critical = findings.filter(f => f.severity === 'critical')
+let blockerChecks = []
+if (critical.length && fix?.ok) {
+  const stop = stopBefore('Verify critical findings')
+  if (stop) return { ...stop, findings, blockers: critical, fix }
+  blockerChecks = await verifyCritical(critical, TREE, source, reviewer)
+}
+const blockers = critical.filter((f, i) => !blockerChecks[i]?.resolved)
+const coverage = hasCoverage(review) ? review.coverage : []
 log(`Review: ${findings.length} findings, ${fixable.length} critical/major${fix ? (fix.ok ? ', fixed' : ', fix FAILED') : ''}`)
 
 // === 3. Wrap — ONE agent: tracing (bd) + doc sync + the PR description ===
@@ -271,9 +334,12 @@ const wrap = await spawn(
 )
 if (!wrap || !wrap.ok) return { error: 'wrap failed', path: 'lite', branch: BRANCH, appDir: APP, build, wrap, agentsUsed, maxAgents: MAX_AGENTS }
 
+wrap.prBody = withReviewEvidence(wrap.prBody, coverage, blockerChecks, blockers, review?.reviewedRevision)
+const reviewComplete = Array.isArray(review?.findings) && coverage.length && (!fixable.length || fix?.ok) && !blockers.length
+
 // === 4. PR — optional (boundary: open PR; merged afterwards via scripts/merge-feature.sh <branch>) ===
 let pr = null
-if (!STOP_BEFORE_PR) {
+if (!STOP_BEFORE_PR && reviewComplete) {
   phase('PR')
   const stopPR = stopBefore('PR')
   if (stopPR) return { ...stopPR, build, wrap }
@@ -286,12 +352,12 @@ if (!STOP_BEFORE_PR) {
     ].join('\n'),
     { label: 'lite-pr', phase: 'PR', schema: STEP_SCHEMA, ...MODEL },
   )
-} else {
+} else if (STOP_BEFORE_PR) {
   log('stopBeforePR: PR skipped — branch ' + BRANCH + ' is committed locally; push → PR → merge is done by a human.')
 }
 
 const problems = [
-  !review ? 'review did not run' : null,
+  !Array.isArray(review?.findings) || !coverage.length ? 'review did not run or supplied no scenario evidence' : null,
   fixable.length && !(fix && fix.ok) ? 'review fixes not applied' : null,
   blockers.length ? `${blockers.length} critical review blocker(s) remain` : null,
   !STOP_BEFORE_PR && (!pr || !pr.ok) ? 'PR not opened' : null,
@@ -306,6 +372,9 @@ return {
   findings,
   fix,
   blockers,
+  blockerChecks,
+  coverage,
+  reviewedRevision: review?.reviewedRevision,
   wrap,
   prBody: (wrap && wrap.prBody) || null,
   pr,
@@ -315,7 +384,7 @@ return {
     'Small path (feature-lite): feature on branch ' +
     BRANCH +
     '. Boundary — ' +
-    (STOP_BEFORE_PR ? 'local commit (no push)' : 'open PR') +
+    (pr?.ok ? 'open PR' : 'local commit (no push)') +
     '. Before merge, for the human: review the assumptions and the PR description (prBody; with stopBeforePR the session opens the PR with it: gh pr create --draft --body-file -), green CI (full db/e2e matrix on CI) → scripts/merge-feature.sh ' +
     BRANCH +
     (BD_ID ? ' (it finds the task to close from the branch name; if it cannot, close ' + BD_ID + ' by hand).' : '. If merge-feature.sh finds no task, close the task Wrap created (its id is in wrap.details) by hand after the merge.') +

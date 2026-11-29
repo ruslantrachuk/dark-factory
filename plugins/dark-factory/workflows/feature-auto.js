@@ -50,7 +50,7 @@ export const meta = {
 //   projectRoles? (names of the roles the project overrides in .claude/agents/; the run finds them itself — see role(); a child run gets the list),
 //   buildMode?='session' ('pipeline' — the stages below, each by its own agents, for a wide phase of independent slices; 'session' — ONE builder agent does the
 //     whole task by the stage skills (branch, plan, build-tdd and integrate per slice, full gate, wrap), then one reviewer
-//     and, for critical or major findings, one fix agent: 2–3 agents, no split, critic or overlap check),
+//     and, on findings, a fixer and a fresh check of critical findings: 2–4 agents, no split, critic or overlap check),
 //   maxAgents?=40 (agent calls the whole run may make, children included — the cost cap of an unattended run) }
 // --- Result ---
 // The harness status of a run is almost always "completed"; the outcome is the `error` field of the returned object.
@@ -277,10 +277,54 @@ const SESSION_SCHEMA = {
     assumptions: { type: 'array', items: { type: 'string' } },
   },
 }
+function validRevision(value) {
+  return typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value)
+}
+
+function hasCoverage(review) {
+  return validRevision(review?.reviewedRevision) &&
+    Array.isArray(review?.coverage) && review.coverage.length > 0 && review.coverage.every(row =>
+    typeof row?.scenario === 'string' && row.scenario.trim() && typeof row.evidence === 'string' && row.evidence.trim())
+}
+
+function withReviewEvidence(body, coverage, checks, blockers, reviewedRevision) {
+  if (!body) return body
+  const rows = coverage.map(row => `- ${row.scenario}: ${row.evidence}`)
+  if (rows.length) rows.unshift(`Scenario evidence at ${reviewedRevision}:`, '')
+  const open = blockers.map(finding => `- Open critical finding: ${finding.summary}`)
+  for (const check of checks) rows.push(`- ${check.finding.summary}: ${check.resolved ? 'resolved' : 'open'} at ${check.reviewedRevision || 'unknown revision'} — ${check.evidence}`)
+  let report = body
+  if (rows.length) report = report.replace(/^## Decisions/m, () => rows.join('\n') + '\n\n## Decisions')
+  if (open.length) report = report.replace(/^## Open questions/m, () => '## Open questions\n\n' + open.join('\n'))
+  return report
+}
+
+// A positive Fix acknowledgement covers the work done by the builder. Only the read-only
+// reviewer can retire a critical finding, with one unambiguous evidence-bearing check per id.
+async function verifyCritical(critical, tree, source, reviewer) {
+  const checksSchema = { type: 'array', items: { type: 'object', required: ['id', 'resolved', 'evidence'],
+    properties: { id: { type: 'integer' }, resolved: { type: 'boolean' }, evidence: { type: 'string' } } } }
+  const numbered = critical.map((finding, i) => ({ id: i + 1, finding }))
+  const answer = await spawn(
+    `Read the current committed revision in ${tree}. Source: ${source}. Return reviewedRevision from git rev-parse HEAD in this tree. Verify each original critical finding against the code and tests. Return its id, whether resolved, and concrete file/test evidence. An unsupported dismissal or a decision pending from the owner is unresolved. Findings: ${JSON.stringify(numbered)}`,
+    { ...reviewer, label: 'verify', phase: 'Review', schema: { type: 'object', required: ['checks', 'reviewedRevision'], properties: { checks: checksSchema, reviewedRevision: { type: 'string' } } } },
+  )
+  const revision = validRevision(answer?.reviewedRevision) ? answer.reviewedRevision : null
+  const checks = revision && Array.isArray(answer?.checks) ? answer.checks : []
+  return numbered.map(({ id, finding }) => {
+    const matching = checks.filter(c => c?.id === id)
+    const check = matching.length === 1 && typeof matching[0].evidence === 'string' && matching[0].evidence.trim() ? matching[0] : null
+    return { id, finding, reviewedRevision: revision, resolved: check?.resolved === true, evidence: check?.evidence || 'No unique verification with evidence' }
+  })
+}
+
 const REVIEW_SCHEMA = {
   type: 'object',
-  required: ['findings'],
+  required: ['findings', 'coverage', 'reviewedRevision'],
   properties: {
+    reviewedRevision: { type: 'string' },
+    coverage: { type: 'array', items: { type: 'object', required: ['scenario', 'evidence'],
+      properties: { scenario: { type: 'string' }, evidence: { type: 'string' } } } },
     findings: {
       type: 'array',
       items: {
@@ -331,15 +375,20 @@ async function sessionRun() {
   let prBody = build.prBody
 
   phase('Review')
+  const stopReview = outOfBudget('Review')
+  if (stopReview) return { ...stopReview, build }
   const diff = `git -C ${appDir} diff origin/${BASE}...HEAD`
+  const reviewSource = (a.root ? '' : 'Resolve <root> as the first worktree in git worktree list --porcelain from the reviewed tree. ') + source
   const review = await spawn(
-    `Read-only review of branch ${BRANCH} (tree ${appDir}), the diff \`${diff}\`, through all lenses at once: the test pyramid (CODING_STANDARDS.md §Test pyramid; a new rule a pure function could decide, tested only through api or integration, is major — push it down to unit; excess tests — duplicates of a lower layer, more than three api tests per route, assertions on message text, layout tests — are findings too),the project invariants (AGENTS.md, CODING_STANDARDS.md${a.invariantsDoc ? ', ' + a.invariantsDoc : ''}), simplification, correctness. Read the code around the diff too. Findings and severity per docs/review-contract.md. Return {findings}.`,
+    `Read-only review of branch ${BRANCH} (tree ${appDir}), the diff \`${diff}\`, through all lenses at once: the test pyramid (CODING_STANDARDS.md §Test pyramid; a new rule a pure function could decide, tested only through api or integration, is major — push it down to unit; excess tests — duplicates of a lower layer, more than three api tests per route, assertions on message text, layout tests — are findings too),the project invariants (AGENTS.md, CODING_STANDARDS.md${a.invariantsDoc ? ', ' + a.invariantsDoc : ''}), simplification, correctness. Source: ${reviewSource}. Read the original requirements independently of the plan. Report reviewedRevision from git rev-parse HEAD in the reviewed tree. For each in-scope scenario return one coverage entry naming its implementation and test, or the precise manual check or gap. Report a confirmed missing behavior as a finding. Read the code around the diff too. Findings and severity per docs/review-contract.md. Return {findings, coverage, reviewedRevision}.`,
     { label: 'review', phase: 'Review', schema: REVIEW_SCHEMA, ...role('reviewer'), ...pickModel(MODELS.review) },
   )
-  const findings = (review && review.findings) || []
+  const findings = Array.isArray(review?.findings) ? review.findings : []
   const fixable = findings.filter((f) => f.severity !== 'minor')
   let fix = null
   if (fixable.length) {
+    const stopFix = outOfBudget('Fix')
+    if (stopFix) return { ...stopFix, findings, build }
     fix = await spawn(
       [
         `Apply the review fixes on branch ${BRANCH} (tree ${appDir}), or reject one deliberately with a reason (docs/review-contract.md). SCOPE: change only what each finding names, the smallest change that resolves it. A fix that would change visible behaviour, design or texts beyond what the source asked for is a product decision: reject it and name it for the human under ## Open questions. No cd: \`git -C\`, absolute paths.`,
@@ -351,10 +400,21 @@ async function sessionRun() {
     )
     if (fix && fix.ok && fix.prBody) prBody = fix.prBody
   }
-  const blockers = fix && fix.ok ? [] : findings.filter((f) => f.severity === 'critical')
-
+  const critical = findings.filter(f => f.severity === 'critical')
+  let blockerChecks = []
+  if (critical.length && fix?.ok) {
+    const stop = outOfBudget('Verify critical findings')
+    if (stop) return { ...stop, findings, blockers: critical, fix }
+    blockerChecks = await verifyCritical(critical, appDir, reviewSource, { ...role('reviewer'), ...pickModel(MODELS.review) })
+  }
+  const blockers = critical.filter((f, i) => !blockerChecks[i]?.resolved)
+  const coverage = hasCoverage(review) ? review.coverage : []
+  prBody = withReviewEvidence(prBody, coverage, blockerChecks, blockers, review?.reviewedRevision)
+  const reviewComplete = Array.isArray(review?.findings) && coverage.length && (!fixable.length || fix?.ok) && !blockers.length
   let pr = null
-  if (!STOP_BEFORE_PR) {
+  if (!STOP_BEFORE_PR && reviewComplete) {
+    const stopPR = outOfBudget('PR')
+    if (stopPR) return { ...stopPR, prBody, coverage, blockerChecks }
     phase('PR')
     pr = await spawn(
       [
@@ -367,7 +427,7 @@ async function sessionRun() {
     )
   }
   const problems = [
-    !review ? 'review did not run' : null,
+    !Array.isArray(review?.findings) || !coverage.length ? 'review did not run or supplied no scenario evidence' : null,
     fixable.length && !(fix && fix.ok) ? 'review fixes not applied' : null,
     blockers.length ? `${blockers.length} critical review blocker(s) remain` : null,
     !STOP_BEFORE_PR && (!pr || !pr.ok) ? 'PR not opened' : null,
@@ -383,9 +443,12 @@ async function sessionRun() {
     findings,
     fix,
     blockers,
+    blockerChecks,
+    coverage,
+    reviewedRevision: review?.reviewedRevision,
     prBody: prBody || null,
     pr,
-    note: `Automatic boundary — ${STOP_BEFORE_PR ? 'local commit' : 'open PR'} on branch ${BRANCH} (tree ${appDir}). Before merge: review the assumptions and the PR description (prBody; with stopBeforePR the session opens the PR with it: gh pr create --draft --body-file -), green CI → scripts/merge-feature.sh ${BRANCH}.`,
+    note: `Automatic boundary — ${pr?.ok ? 'open PR' : 'local commit'} on branch ${BRANCH} (tree ${appDir}). Before merge: review the assumptions and the PR description (prBody; with stopBeforePR the session opens the PR with it: gh pr create --draft --body-file -), green CI → scripts/merge-feature.sh ${BRANCH}.`,
   }
 }
 
@@ -482,7 +545,9 @@ if (FORCE_PATH !== 'full') {
         type: TYPE,
         trackerId: TRACKER,
         baseBranch: BASE,
-        specPath: SPEC_PATH || (CHANGE_ABS ? `${CHANGE_ABS}/tasks.md` : null),
+        specPath: SPEC_PATH,
+        changeDir: CHANGE_DIR,
+        phase: PHASE,
         stopBeforePR: STOP_BEFORE_PR,
         noFetch: true,
         branchReady: true,
@@ -618,7 +683,7 @@ if (OVERSIZED && !a.ignoreSizeGate) {
 // === 2. Critic — replaces the human approval of the breakdown. Small plan (≤2 tasks, ≤3 assumptions, no migration) → skip. ===
 phase('Critic')
 const SMALL_PLAN = plan.tasks.length <= 2 && plan.assumptions.length <= 3 && !plan.migrationNeeded
-let critic = SMALL_PLAN ? { approved: true, issues: [] } : null
+let critic = null
 if (SMALL_PLAN) log(`Critic: small plan (${plan.tasks.length} tasks, ${plan.assumptions.length} assumptions) → critic skipped`)
 let planFinal = plan
 // Three rounds: the critic finds something new on every pass, and one re-plan is rarely enough.
@@ -626,17 +691,24 @@ const CRITIC_ROUNDS = 3
 for (let attempt = 0; !SMALL_PLAN && attempt < CRITIC_ROUNDS; attempt++) {
   const stopCritic = outOfBudget('Critic', 2) // a critic round, then a re-plan or the rescue split
   if (stopCritic) return { ...stopCritic, plan: planFinal }
-  critic = await spawn(
-    [
-      `Independent review of the plan "${planFinal.title}" for "${REQUEST}" (replaces a human approval). ${SOURCE}`,
-      TOPO,
-      'Plan: ' + JSON.stringify({ tasks: planFinal.tasks, requirementMap: planFinal.requirementMap, assumptions: planFinal.assumptions }),
-      'Check: (1) COVERAGE — every MUST requirement of the phase/spec and every tasks.md item of the phase is closed by a task; the acceptance criteria of the bd task (`bd show`) are covered by testPlan; (2) GRANULARITY — no monoliths and no empty tasks, TDD pairs test+code in one task; (3) FILES — within a wave (tasks without mutual blockedBy) files[] do not overlap, paths are real (existing files exist, new ones are in the right layer); (4) DEPENDENCIES are correct and acyclic; (5) PREMISE — the plan does not contradict the actual code and the anti-patterns of AGENTS.md / CODING_STANDARDS.md, flags default to false, the old path is kept; (6) assumptions do not override decisions already made in design.md/proposal; (7) SWITCH-OFF AND REUSE — for every endpoint and every piece of stored user data, the behaviour with the flag off/on rollback is defined (revoking and deleting what the user saved — secrets, connections — works regardless of the flag); for limiters, clients, helpers the plan uses the ones that already exist in the code (find them by search) rather than writing its own; (8)' + SURFACES + ' A plan that covers only part of the surfaces in the section — do not approve.',
-      'Return {approved, issues[]}. approved=false on any substantial problem (issues — concretely, what to fix and how).',
-    ].join('\n'),
-    { label: attempt ? 'critic:recheck' : 'critic', phase: 'Critic', schema: CRITIC_SCHEMA, ...TECH_LEAD() },
-  )
-  if (!critic || critic.approved) break
+  const prompt = [
+    `Independent review of the plan "${planFinal.title}" for "${REQUEST}" (replaces a human approval). ${SOURCE}`,
+    TOPO,
+    'Plan: ' + JSON.stringify({ tasks: planFinal.tasks, requirementMap: planFinal.requirementMap, assumptions: planFinal.assumptions }),
+    'Check: (1) COVERAGE — every MUST requirement of the phase/spec and every tasks.md item of the phase is closed by a task; the acceptance criteria of the bd task (`bd show`) are covered by testPlan; (2) GRANULARITY — no monoliths and no empty tasks, TDD pairs test+code in one task; (3) FILES — within a wave (tasks without mutual blockedBy) files[] do not overlap, paths are real (existing files exist, new ones are in the right layer); (4) DEPENDENCIES are correct and acyclic; (5) PREMISE — the plan does not contradict the actual code and the anti-patterns of AGENTS.md / CODING_STANDARDS.md, flags default to false, the old path is kept; (6) assumptions do not override decisions already made in design.md/proposal; (7) SWITCH-OFF AND REUSE — for every endpoint and every piece of stored user data, the behaviour with the flag off/on rollback is defined (revoking and deleting what the user saved — secrets, connections — works regardless of the flag); for limiters, clients, helpers the plan uses the ones that already exist in the code (find them by search) rather than writing its own; (8)' + SURFACES + ' A plan that covers only part of the surfaces in the section — do not approve.',
+    'Return {approved, issues[]}. approved=false on any substantial problem (issues — concretely, what to fix and how).',
+  ].join('\n')
+  const opts = { label: attempt ? 'critic:recheck' : 'critic', phase: 'Critic', schema: CRITIC_SCHEMA, ...TECH_LEAD() }
+  critic = await spawn(prompt, opts)
+  if (typeof critic?.approved !== 'boolean' || !Array.isArray(critic.issues)) {
+    const stop = outOfBudget('Critic retry')
+    if (stop) return stop
+    critic = await spawn(prompt, { ...opts, label: 'critic:retry' })
+  }
+  if (typeof critic?.approved !== 'boolean' || !Array.isArray(critic.issues)) {
+    return { error: 'critic did not return a decision', criticStatus: 'unavailable', criticApproved: false, branch: BRANCH }
+  }
+  if (critic.approved) break
   if (attempt === CRITIC_ROUNDS - 1) {
     // The critic used up its rounds and found something NEW every time — a sign not of a bad plan
     // but of a task that is too wide. Return a split to the caller instead of a bare refusal.
@@ -714,6 +786,7 @@ const core = await child(
     parentId: BD_ID,
     assignee: OWNER,
     changeDir: CHANGE_ABS,
+    phase: PHASE,
     specPath: SPEC_PATH,
     projectRoles: PROJECT_ROLES,
     skipFinalGates: true,
@@ -728,7 +801,7 @@ const core = await child(
   RESERVE,
 )
 const blockers = (core && core.blockersRemaining) || []
-const reviewOutcome = { fixes: (core && core.applied && core.applied.details) || null, minor: (core && core.reviewMinor) || [] }
+const reviewOutcome = { fixes: (core && core.applied && core.applied.details) || null, minor: core?.reviewMinor || [], coverage: core?.coverage || [], reviewedRevision: core?.reviewedRevision, blockerChecks: core?.blockerChecks || [] }
 const coreImplemented = (core && core.implemented) || []
 const assumptions = [...planFinal.assumptions, ...((core && core.assumptions) || [])]
 log(`Build: ${coreImplemented.length} of ${planFinal.tasks.length} implemented, ${blockers.length} blockers remaining`)
@@ -745,7 +818,7 @@ return await finish({
   assumptions,
   CRITIC_NOTES,
   subtasks: bridge.ids || [],
-  criticApproved: !critic || critic.approved,
+  criticStatus: SMALL_PLAN ? 'skipped' : 'approved',
   chunks: null,
   incomplete: (core && core.error) || null,
 })
@@ -772,7 +845,9 @@ async function runChunks(chunks, why) {
         type: TYPE,
         trackerId: TRACKER,
         baseBranch: BASE,
-        specPath: SPEC_PATH || (CHANGE_ABS ? `${CHANGE_ABS}/tasks.md` : null),
+        specPath: SPEC_PATH,
+        changeDir: CHANGE_DIR,
+        phase: PHASE,
         stopBeforePR: true,
         noFetch: true,
         branchReady: true,
@@ -809,6 +884,7 @@ async function runChunks(chunks, why) {
       reviewOnly: true,
       projectRoles: PROJECT_ROLES,
       changeDir: CHANGE_ABS,
+      phase: PHASE,
       specPath: SPEC_PATH,
       skipFinalGates: true,
       dbTests: DB_TESTS,
@@ -825,11 +901,11 @@ async function runChunks(chunks, why) {
     planFinal: plan,
     coreImplemented: done.map((d) => ({ bdId: `${BD_ID}:${d.key}`, title: d.title, status: 'done', filesChanged: d.build.filesChanged, testsAdded: d.build.testsAdded, assumptions: d.build.assumptions || [], summary: d.build.summary })),
     blockers: (core && core.blockersRemaining) || [],
-    reviewOutcome: { fixes: (core && core.applied && core.applied.details) || null, minor: (core && core.reviewMinor) || [] },
+    reviewOutcome: { fixes: (core && core.applied && core.applied.details) || null, minor: core?.reviewMinor || [], coverage: core?.coverage || [], reviewedRevision: core?.reviewedRevision, blockerChecks: core?.blockerChecks || [] },
     assumptions: [...(plan.assumptions || []), ...done.flatMap((d) => d.build.assumptions || [])],
     CRITIC_NOTES: [],
     subtasks: [],
-    criticApproved: true,
+    criticStatus: 'split',
     chunks: done.map((d) => d.key),
     incomplete: !core ? 'branch review did not run' : core.error || null,
   })
@@ -837,7 +913,7 @@ async function runChunks(chunks, why) {
 
 // === 5. Integrate — fresh base, FULL gates, project documents, the PR description, bd ===
 // A function: called both by the normal path (after feature-core) and by the split phase (after the chunks).
-async function finish({ planFinal, coreImplemented, blockers, reviewOutcome, assumptions, CRITIC_NOTES, subtasks, criticApproved, chunks, incomplete }) {
+async function finish({ planFinal, coreImplemented, blockers, reviewOutcome, assumptions, CRITIC_NOTES, subtasks, criticStatus, chunks, incomplete }) {
 phase('Integrate')
 const stopIntegrate = outOfBudget('Integrate', RESERVE)
 if (stopIntegrate) return { ...stopIntegrate, implemented: coreImplemented, chunks }
@@ -850,6 +926,7 @@ const integrate = await spawn(
   [
     `Final integration of "${planFinal.title}" (branch ${BRANCH}, tree ${APP}, base ${BASE}) by the integrate skill (the full gate) and the wrap skill.`,
     TOPO,
+    'Capture the starting HEAD before fetching or merging. After integration and any gate repairs, before the wrap-only documentation edits, run git diff --quiet <starting-HEAD> HEAD and git diff --quiet HEAD in the working tree. Set reviewInputsUnchanged to true only if both checks exit zero and no untracked implementation files exist. Report changed inputs under Open questions: the existing review predates them.',
     (NO_FETCH ? '' : `git -C ${APP} fetch origin ${BASE}; `) + `git -C ${APP} merge origin/${BASE} --no-edit. Resolve conflicts by meaning.`,
     `FULL gates (mandatory, a real run): \`${TEST_FAST}\`, \`${LINT}\`` + (DB_TESTS ? `, ${TEST_DB} (Docker/testcontainers).` : '. The db lane (@pytest.mark.db) is not run here — CI will run it; say so in the PR description.') + ' Red → fix (root cause, not adjusting) and commit the fix.',
     `bd: the run's subtasks (\`timeout 60 bd -C ${ROOT} list --parent ${BD_ID}\`; all bd commands — with \`timeout 60\`: bd can hang on a database lock; on timeout — retry once, then skip and name it under Open questions) — close the done ones (\`bd -C ${ROOT} close <id> --reason\`), leave the undone ones open with a note (\`bd -C ${ROOT} update <id> --notes\`). Do NOT close the parent ${BD_ID} (scripts/merge-feature.sh closes it after the merge); add a note to it on where the run stopped (\`bd -C ${ROOT} update ${BD_ID} --append-notes \"…\"\`). The queue is a local store outside git: nothing about it is committed.`,
@@ -859,13 +936,23 @@ const integrate = await spawn(
     `Commit the docs, openspec and an ADR (if any) as a separate commit on ${BRANCH} (\`git -C ${APP} commit\`). NO push, NO PR. ` + COMMIT_STYLE,
     'Return {ok, summary, details: test counters (fast/db/ruff), closed subtasks, touched docs; prBody: the PR description}.',
   ].join('\n'),
-  { label: 'integrate', phase: 'Integrate', schema: INTEGRATE_SCHEMA, ...BUILDER() },
+  { label: 'integrate', phase: 'Integrate', schema: {
+    ...INTEGRATE_SCHEMA,
+    required: [...INTEGRATE_SCHEMA.required, 'reviewInputsUnchanged'],
+    properties: { ...INTEGRATE_SCHEMA.properties, reviewInputsUnchanged: { type: 'boolean' } },
+  }, ...BUILDER() },
 )
 if (!integrate || !integrate.ok) return { error: 'integrate failed', branch: BRANCH, integrate, blockers, implemented: coreImplemented, chunks }
 
+integrate.prBody = withReviewEvidence(integrate.prBody, reviewOutcome.coverage, reviewOutcome.blockerChecks, blockers, reviewOutcome.reviewedRevision)
+const stale = integrate.reviewInputsUnchanged === true ? null : 'integration changed the reviewed tree or supplied no comparison; repeat review'
+if (stale && integrate.prBody) integrate.prBody = integrate.prBody.replace(/^## Open questions/m, () => '## Open questions\n\n- ' + stale)
+
 // === 6. PR — optional (boundary: open PR into the base; merge via scripts/merge-feature.sh <branch> once CI is green) ===
 let pr = null
-if (!STOP_BEFORE_PR) {
+if (!STOP_BEFORE_PR && !stale && !incomplete && !blockers.length) {
+  const stopPR = outOfBudget('PR')
+  if (stopPR) return { ...stopPR, integrate, reviewOutcome }
   phase('PR')
   pr = await spawn(
     [
@@ -876,11 +963,12 @@ if (!STOP_BEFORE_PR) {
     ].join('\n'),
     { label: 'pr', phase: 'PR', schema: STEP_SCHEMA, ...WORKER },
   )
-} else {
+} else if (STOP_BEFORE_PR) {
   log('stopBeforePR: PR skipped — branch ' + BRANCH + ' is committed locally; push → PR → merge is done by a human.')
 }
 
 const problems = [...new Set([
+  stale,
   ...(incomplete ? String(incomplete).split('; ') : []),
   blockers.length ? `${blockers.length} critical review blocker(s) remain` : null,
   !STOP_BEFORE_PR && (!pr || !pr.ok) ? 'PR not opened' : null,
@@ -896,15 +984,17 @@ return {
   subtasks,
   chunks,
   assumptions,
-  criticApproved,
+  criticStatus,
+  criticApproved: criticStatus === 'approved',
   implemented: coreImplemented,
   blockers,
   integrate,
+  reviewOutcome,
   prBody: integrate.prBody || null,
   pr,
   note:
     'Automatic boundary — ' +
-    (STOP_BEFORE_PR ? 'local commit' : 'open PR') +
+    (pr?.ok ? 'open PR' : 'local commit') +
     ' on branch ' +
     BRANCH +
     ' (tree ' +

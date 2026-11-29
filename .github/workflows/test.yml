@@ -27,8 +27,8 @@ jobs:
       - name: Tool versions
         run: python3 --version && node --version && git --version && jq --version
 
-      - name: Feature pipeline wave file-scope check (no agents)
-        run: node --test tests/test_feature_core_disjointness.mjs
+      - name: Feature pipeline file scope and review contract (no agents)
+        run: node --test tests/test_feature_core_disjointness.mjs tests/test_feature_review_contract.mjs
 
       # git operations in the suites commit to temporary repositories
       - name: Git identity for test repositories
