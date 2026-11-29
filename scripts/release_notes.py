@@ -19,7 +19,7 @@ import re
 import subprocess
 import sys
 
-MERGE = re.compile(r"^Merge pull request #(\d+) ")
+MERGE = re.compile(r"^Merge pull request #(\d+)(?!\d)")  # "#7 from <branch>" by default, "#7: <title>" when the subject was edited
 HEADING = re.compile(r"^##\s+Upgrade\s*$", re.I | re.M)
 COMMENT = re.compile(r"<!--.*?(-->|\Z)", re.S)
 # zero-width and joiners, bidi embeddings, overrides and isolates, the word joiner family, the BOM, tag characters
