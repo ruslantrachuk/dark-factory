@@ -23,7 +23,7 @@ the install is the files plus trust plus approval, and a check that shows when a
 | Artifact | What it does |
 |---|---|
 | `.codex/hooks.json` | `SessionStart` with the empty matcher (startup, resume and compact) → `bash "$(git rev-parse --show-toplevel)/scripts/agent/session-start.sh" codex`: the shared session header, from any subdirectory the session starts in |
-| `.codex/config.toml` | `default_permissions = "dark-factory"`: a profile that extends Codex's `:workspace` (read the disk, write the project) and denies `**/.env*` in the project, `~/.ssh`, `~/.aws`, `~/.codex/auth.json`, `~/.claude/.credentials.json`; network on. Enables the `dark-factory@dark-factory` plugin |
+| `.codex/config.toml` | The default `dark-factory-lead` profile is read-only. The detached builder selects `dark-factory` with scoped workspace writes and the configured network policy. Both profiles deny project `**/.env*`, `~/.ssh`, `~/.aws`, `~/.codex/auth.json` and `~/.claude/.credentials.json`. Enables the `dark-factory@dark-factory` plugin |
 | `.codex/rules/dark-factory.rules` | Codex execpolicy, the second line after the guard: `forbidden` for the plain forms of a force push, `--no-verify` on commit/push/merge/rebase, `git config core.hooksPath`, `gh pr merge` (merging goes through `scripts/merge-feature.sh`). Prefix rules on argv: they miss a flag later in the line, which the guard catches |
 | plugin `scripts/codex_project.py` (not copied) | `setup` trusts the project and approves its hooks and the plugin's, through `codex app-server` as the Codex TUI does; `check` reports trust, the profile in force, the plugin, and each hook's status (`trusted` / `untrusted` / `modified`); `--json`; exit 1 when something is off |
 
@@ -36,6 +36,23 @@ in a Codex session is therefore the human's, by hand. The quota guard measures a
 subscription (`account/rateLimits/read` through `codex app-server`, no model request, its own cache): the same
 thresholds and stages, over the windows the plan has (5 hours and a week, or one 30-day window), and "no new work"
 when the server says ordinary use is not allowed. `python3 <plugin root>/scripts/quota.py status --agent codex` shows it.
+
+## Development sessions and delegated builds
+
+Open the project with its default permissions. The lead and reviewers can read the checkout. To implement,
+hand the approved source and worktree to a separate writable builder. For the feature pipeline, authorize
+the detached `codex_feature.py run` launch from the development session, or start it in a terminal. It
+selects the existing writer profile for its build/fix turns. Status and product decisions stay in the lead
+conversation. A lead without an available builder reports the blocker. Use delegated operations for
+writing a spec or for owner-authorized git/board actions that require writes. An escalation for launching the
+runner is specific to that operation; it never authorizes the lead to write implementation code.
+
+For existing installations, compare the template's `.codex/config.toml` with the project's file. Preserve custom
+secret-deny paths in **both** profiles and the existing writer network allowlist. Add the read-only lead profile
+and select it as the top-level `default_permissions`. Run `codex_project.py setup --project <project>`, restart
+the development session and verify `codex_project.py check --project <project>`. A custom desktop session,
+a user-selected permission override or a connector with its own filesystem access has its own permission
+boundary. Confirm the read-only profile there before relying on host enforcement.
 
 ## Properties (do not change without a reason)
 

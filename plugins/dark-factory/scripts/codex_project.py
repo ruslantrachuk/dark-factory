@@ -30,6 +30,7 @@ import threading
 from pathlib import Path
 
 PLUGIN_ID = "dark-factory@dark-factory"
+LEAD_PROFILE = "dark-factory-lead"
 PROFILE = "dark-factory"  # the permission profile the module's .codex/config.toml defines
 APPROVE = ("untrusted", "modified")  # hooks/list trustStatus values that need the owner's approval
 TIMEOUT = 60
@@ -147,7 +148,7 @@ def report(server: AppServer, root: Path) -> dict:
         "project": str(root),
         "trusted": trust_level(config, root) == "trusted",
         "plugin": plugin_state(config),
-        "profile": config.get("default_permissions") == PROFILE,
+        "profile": config.get("default_permissions") == LEAD_PROFILE,
         "module": module,
         "hooks": [{"key": h.get("key"), "event": h.get("eventName"), "status": h.get("trustStatus")} for h in found],
         "warnings": warnings,
@@ -196,8 +197,8 @@ def print_report(r: dict, approved: list[str] | None = None) -> None:
     print(f"  {mark(r['trusted'])} trusted" + ("" if r["trusted"] else " — codex_project.py setup"))
     print(f"  {mark(r['module'])} module agent-codex (.codex/hooks.json)" +
           ("" if r["module"] else " — /dark-factory:add agent-codex"))
-    print(f"  {mark(r['profile'])} permission profile {PROFILE}" +
-          ("" if r["profile"] else " — not in force (the project is not trusted, or .codex/config.toml lost it)"))
+    print(f"  {mark(r['profile'])} permission profile {LEAD_PROFILE}" +
+          ("" if r["profile"] else " — not in force (update the agent-codex module profiles and trust the project)"))
     plugin_fix = {"missing": f" — the owner: codex plugin marketplace add <canon> && codex plugin add {PLUGIN_ID}",
                   "disabled": f" — enable it: [plugins.\"{PLUGIN_ID}\"] enabled = true"}
     print(f"  {mark(r['plugin'] == 'installed')} plugin {PLUGIN_ID}: {r['plugin']}{plugin_fix.get(r['plugin'], '')}")

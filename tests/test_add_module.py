@@ -87,7 +87,11 @@ class AddModuleTest(unittest.TestCase):
                 self.assertEqual(start["matcher"], "")  # startup, resume and compact alike
                 self.assertIn("scripts/agent/session-start.sh\" codex", start["hooks"][0]["command"])
                 conf = tomllib.loads((Path(d) / ".codex/config.toml").read_text())
-                self.assertEqual(conf["default_permissions"], "dark-factory")  # top level, not swallowed by a table
+                self.assertEqual(conf["default_permissions"], "dark-factory-lead")
+                lead = conf["permissions"]["dark-factory-lead"]
+                self.assertEqual(lead["extends"], ":read-only")
+                self.assertNotIn("write", repr(lead["filesystem"]))
+                self.assertEqual(lead["filesystem"][":workspace_roots"]["**/.env*"], "deny")
                 profile = conf["permissions"]["dark-factory"]
                 self.assertEqual(profile["extends"], ":workspace")
                 roots = profile["filesystem"][":workspace_roots"]
@@ -97,6 +101,7 @@ class AddModuleTest(unittest.TestCase):
                 self.assertIn("glob_scan_max_depth", profile["filesystem"])  # Linux expands `**` itself
                 for secret in ("~/.ssh", "~/.codex/auth.json", "~/.claude/.credentials.json"):
                     self.assertEqual(profile["filesystem"][secret], "deny", secret)
+                    self.assertEqual(lead["filesystem"][secret], "deny", secret)
                 self.assertIs(conf["plugins"]["dark-factory@dark-factory"]["enabled"], True)
                 rules = (Path(d) / ".codex/rules/dark-factory.rules").read_text()
                 self.assertEqual(rules.count('decision = "forbidden"'), rules.count("prefix_rule("))

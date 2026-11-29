@@ -85,7 +85,7 @@ class CodexProjectTest(unittest.TestCase):
         self.state = t / "state.json"
         self.write_state({
             "plugins": {"dark-factory@dark-factory": {"enabled": True}},
-            "profile": "dark-factory",
+            "profile": "dark-factory-lead",
             "hooks": [{"key": f"{self.root}/.codex/hooks.json:session_start:0:0", "event": "sessionStart",
                        "hash": "p1", "project": True},
                       {"key": "dark-factory@dark-factory:hooks/hooks.json:pre_tool_use:0:0", "event": "preToolUse",
