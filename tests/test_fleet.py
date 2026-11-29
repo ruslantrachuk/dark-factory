@@ -93,6 +93,213 @@ class ParseTest(unittest.TestCase):
             self.assertIn("config.env", text)
 
 
+class CoordinatorLaunchTest(unittest.TestCase):
+    def test_sessions_use_the_restricted_launcher_only_with_the_coordinator_module(self):
+        with tempfile.TemporaryDirectory() as temp:
+            proj = fleet.load_projects([("Shop", temp)])[0]
+            for render in (fleet.session_unit, fleet.rc_unit):
+                self.assertNotIn("claude_dev.py", render(proj, "/bin/claude", "/bin/tmux"))
+            mark = Path(temp) / fleet.COORDINATOR_MARK
+            mark.parent.mkdir(parents=True)
+            mark.write_text("# on\n")
+            for render in (fleet.session_unit, fleet.rc_unit):
+                text = render(proj, "/bin/claude", "/bin/tmux")
+                self.assertIn("claude_dev.py /bin/claude", text)
+            self.assertEqual(proj.launcher("/bin/claude")[1:], [str(fleet.PLUGIN_LINK / "scripts/claude_dev.py"),
+                                                               "/bin/claude"])
+
+    def test_the_module_ships_the_switch_file_fleet_reads(self):
+        self.assertTrue((fleet.PLUGIN / "templates/coordinator" / fleet.COORDINATOR_MARK).is_file())
+
+    def test_top_level_source_writes_fail_closed_and_child_hooks_keep_running(self):
+        sys.path.insert(0, str(fleet.PLUGIN / "scripts"))
+        import claude_dev
+        for role in ("dark-factory:coordinator", "", "builder"):
+            for tool in ("Edit", "Bash", "Write", "NotebookEdit", "mcp__repo__write"):
+                self.assertFalse(claude_dev.lead_allows({"tool_name": tool, "agent_type": role}))
+        self.assertTrue(claude_dev.lead_allows({"agent_id": "agent-a", "tool_name": "Edit"}))
+        self.assertTrue(claude_dev.lead_allows({"tool_name": "Read"}))
+        self.assertTrue(claude_dev.lead_allows({"tool_name":"mcp__broker__done"}))
+        self.assertFalse(claude_dev.lead_allows({"tool_name": "Agent", "tool_input": {"subagent_type":"general-purpose"}}))
+        self.assertTrue(claude_dev.lead_allows({"tool_name": "Agent", "tool_input": {"subagent_type":"dark-factory:builder"}}))
+
+    def test_actual_launcher_passes_settings_and_refuses_an_unavailable_builder(self):
+        import claude_dev
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            client = root / "claude"
+            client.write_text("#!" + sys.executable + "\n" + """import json, os, sys
+from pathlib import Path
+p = Path(__file__).parent
+args = sys.argv[1:]
+if args == ['--version']:
+    print((p / 'version').read_text())
+elif args == ['plugin', 'list', '--json']:
+    print((p / 'plugins').read_text())
+else:
+    settings = json.loads(Path(args[args.index('--settings') + 1]).read_text())
+    (p / 'launch').write_text(json.dumps([args, settings]))
+""")
+            client.chmod(0o755)
+            owner = root / "owner.json"
+            owner.write_text('{"model":"opus"}')
+            (root / "plugins").write_text(json.dumps([{"id": "dark-factory@dark-factory", "enabled": True,
+                                                       "installPath": str(fleet.PLUGIN)}]))
+            for route in ([], ["remote-control"]):
+                (root / "version").write_text("2.1.321")
+                self.assertEqual(claude_dev.main([str(client), *route, "--settings", str(owner)]), 0)
+                args, settings = json.loads((root / "launch").read_text())
+                self.assertEqual(args[:len(route)], route)
+                self.assertEqual("--agent" in args, not route)
+                self.assertEqual(settings["agent"], "dark-factory:coordinator")
+                self.assertEqual(settings["model"], "opus")
+                (root / "launch").unlink()
+            (root / "version").write_text("2.1.307")
+            self.assertEqual(claude_dev.main([str(client), "remote-control"]), 1)
+            self.assertFalse((root / "launch").exists())
+            (root / "plugins").write_text("[]")
+            self.assertEqual(claude_dev.main([str(client)]), 1)
+            self.assertFalse((root / "launch").exists())
+
+    def test_remote_settings_preserve_owner_configuration_and_add_a_separate_guard(self):
+        sys.path.insert(0, str(fleet.PLUGIN / "scripts"))
+        import claude_dev
+        owner = {"model":"opus", "permissions":{"deny":["Read(.env)"]},
+                 "hooks":{"PreToolUse":[{"matcher":"Read","hooks":[]}]}}
+        settings = claude_dev.development_settings(owner)
+        self.assertEqual(settings["model"], "opus")
+        self.assertEqual(settings["agent"], "dark-factory:coordinator")
+        self.assertEqual(settings["permissions"], owner["permissions"])
+        self.assertEqual(settings["hooks"]["PreToolUse"][:-1], owner["hooks"]["PreToolUse"])
+        self.assertIn("claude_dev.py", settings["hooks"]["PreToolUse"][-1]["hooks"][0]["command"])
+
+
+FAKE_CLAUDE = """import json, sys
+from pathlib import Path
+p = Path(__file__).parent
+args = sys.argv[1:]
+if args == ['--version']:
+    print((p / 'version').read_text())
+elif args == ['plugin', 'list', '--json']:
+    print((p / 'plugins').read_text())
+else:
+    path = args[args.index('--settings') + 1]
+    (p / 'launch').write_text(json.dumps([args, json.loads(Path(path).read_text()), path]))
+"""
+
+
+class CoordinatorLauncherTest(unittest.TestCase):
+    """claude_dev.py as the units run it: the hook command on stdin, and the launches it refuses."""
+
+    SCRIPT = fleet.PLUGIN / "scripts/claude_dev.py"
+
+    def setUp(self):
+        sys.path.insert(0, str(fleet.PLUGIN / "scripts"))
+        import claude_dev
+        self.claude_dev = claude_dev
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.client = self.root / "claude"
+        self.client.write_text("#!" + sys.executable + "\n" + FAKE_CLAUDE)
+        self.client.chmod(0o755)
+        (self.root / "version").write_text("2.1.321")
+        self.plugins([{"id": "dark-factory@dark-factory", "enabled": True, "installPath": str(fleet.PLUGIN)}])
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def plugins(self, entries):
+        (self.root / "plugins").write_text(json.dumps(entries))
+
+    def owner(self, settings: dict) -> str:
+        path = self.root / "owner.json"
+        path.write_text(json.dumps(settings))
+        return str(path)
+
+    def launch(self, *args) -> int:
+        with mock.patch("sys.stderr", io.StringIO()):
+            return self.claude_dev.main([str(self.client), *args])
+
+    def guard(self, stdin: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(self.SCRIPT), "guard"], input=stdin, capture_output=True, text=True)
+
+    def test_the_hook_command_denies_a_main_thread_edit_and_lets_a_subagent_through(self):
+        edit = {"tool_name": "Edit", "tool_input": {"file_path": "src/app.py"}}
+        denied = self.guard(json.dumps(edit))
+        self.assertEqual(denied.returncode, 2)  # exit 2: Claude Code blocks the call and shows stderr to the model
+        self.assertIn("Delegate edits to the separate factory builder", denied.stderr)
+        self.assertEqual(self.guard(json.dumps({**edit, "agent_id": "agent-1"})).returncode, 0)
+        self.assertEqual(self.guard(json.dumps({"tool_name": "Grep", "tool_input": {}})).returncode, 0)
+
+    def test_the_hook_command_fails_closed_on_input_it_cannot_read(self):
+        for stdin in ("", "not json", "[]", '"Edit"'):
+            with self.subTest(stdin=stdin):
+                self.assertEqual(self.guard(stdin).returncode, 2)
+
+    def test_the_lead_starts_only_the_factory_workflows_and_roles(self):
+        allows = self.claude_dev.lead_allows
+        for name in ("dark-factory:feature-auto", "dark-factory:feature-lite", "dark-factory:feature-core"):
+            self.assertTrue(allows({"tool_name": "Workflow", "tool_input": {"name": name}}), name)
+        for args in ({"name": "my-workflow"}, {"script": "export const meta = {}"}, {}):
+            self.assertFalse(allows({"tool_name": "Workflow", "tool_input": args}), args)
+        for role in ("dark-factory:reviewer", "dark-factory:tech-lead", "dark-factory:product-owner",
+                     "dark-factory:operator"):
+            self.assertTrue(allows({"tool_name": "Task", "tool_input": {"subagent_type": role}}), role)
+        for role in ("dark-factory:coordinator", "builder", None):
+            self.assertFalse(allows({"tool_name": "Agent", "tool_input": {"subagent_type": role}}), role)
+
+    def test_the_launch_owns_the_role_and_the_settings(self):
+        for args in (["--agent", "x"], ["--agent=x"], ["--agents", "{}"], ["--bare"],
+                     ["--settings", self.owner({}), "--settings", self.owner({})]):
+            with self.subTest(args=args):
+                self.assertEqual(self.launch(*args), 1)
+                self.assertFalse((self.root / "launch").exists())
+
+    def test_owner_settings_that_would_switch_the_fence_off_are_refused(self):
+        for settings in ({"disableAllHooks": True}, {"enabledPlugins": {"dark-factory@dark-factory": False}}, ["x"]):
+            with self.subTest(settings=settings):
+                self.assertEqual(self.launch("--settings", self.owner(settings)), 1)
+                self.assertFalse((self.root / "launch").exists())
+
+    def test_a_plugin_without_the_worker_roles_is_refused(self):
+        partial = self.root / "partial"
+        (partial / "agents").mkdir(parents=True)
+        for role in ("coordinator", "builder", "reviewer"):  # no operator
+            (partial / "agents" / f"{role}.md").write_text("---\nname: x\n---\n")
+        for entries in ([{"id": "dark-factory@dark-factory", "enabled": True, "installPath": str(partial)}],
+                        [{"id": "dark-factory@dark-factory", "enabled": False, "installPath": str(fleet.PLUGIN)}],
+                        [{"id": "dark-factory-lite@dark-factory", "enabled": True, "installPath": str(fleet.PLUGIN)}]):
+            with self.subTest(entries=entries):
+                self.plugins(entries)
+                self.assertEqual(self.launch(), 1)
+                self.assertFalse((self.root / "launch").exists())
+
+    def test_an_unreadable_version_or_an_old_claude_is_refused(self):
+        for version, route in (("unknown", []), ("2.1.294", []), ("2.1.320", ["remote-control"])):
+            with self.subTest(version=version, route=route):
+                (self.root / "version").write_text(version)
+                self.assertEqual(self.launch(*route), 1)
+        (self.root / "version").write_text("2.1.295")
+        self.assertEqual(self.launch(), 0)  # the direct session needs less than the spawner
+
+    def test_the_session_keeps_its_arguments_and_the_private_settings_file_goes_with_it(self):
+        self.assertEqual(self.launch("--name", "Shop server", "-w", "dev-session", "--permission-mode", "auto"), 0)
+        args, settings, path = json.loads((self.root / "launch").read_text())
+        self.assertEqual(args[:2], ["--agent", "dark-factory:coordinator"])
+        self.assertEqual(args[-6:], ["--name", "Shop server", "-w", "dev-session", "--permission-mode", "auto"])
+        self.assertEqual(settings["agent"], "dark-factory:coordinator")
+        self.assertEqual(settings["hooks"]["PreToolUse"][-1]["hooks"][0]["onFailure"], "block")
+        self.assertFalse(Path(path).exists())  # removed when the session ends
+
+    def test_the_remote_control_spawner_keeps_its_own_arguments(self):
+        self.assertEqual(self.launch("remote-control", "--name", "Shop new", "--spawn", "worktree"), 0)
+        args, _, _ = json.loads((self.root / "launch").read_text())
+        self.assertEqual(args[0], "remote-control")
+        self.assertNotIn("--agent", args)  # the spawner takes the role from the settings it forwards
+        self.assertEqual(args[-4:], ["--name", "Shop new", "--spawn", "worktree"])
+        self.assertEqual(args.count("remote-control"), 1)
+
+
 class UnitsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -385,6 +592,7 @@ class UnitsTest(unittest.TestCase):
         self.assertNotIn("dangerously", plain)
         self.assertNotIn("ExecStartPost", plain)
         text = fleet.session_unit(self.p, "/bin/claude", "/bin/tmux", Path("/c/channel-shop--dev.json"))
+        self.assertIn("env FACTORY_ROLE=shop/dev", text)
         self.assertIn("env FACTORY_ROLE=shop/dev /bin/claude --name", text)
         self.assertIn("--mcp-config /c/channel-shop--dev.json --dangerously-load-development-channels server:broker",
                       text)
@@ -522,6 +730,39 @@ class UnitsTest(unittest.TestCase):
         (self.root / "shop/.claude/factory/session.env").write_text("")
         _, out, _ = self.provision(load(), dry=False)
         self.assertIn(restart, out)  # the flag removed: the sessions go back to the account's settings
+
+    def test_the_coordinator_switch_rewrites_both_units_and_its_removal_restores_them(self):
+        mark = self.root / "shop" / fleet.COORDINATOR_MARK
+        units = self.root / "units"
+        launcher = str(self.root / "share/plugin/scripts/claude_dev.py")
+
+        def unit(name):
+            return (units / f"df-shop-{name}.service").read_text()
+
+        self.provision([self.p], dry=False)
+        self.assertNotIn("claude_dev.py", unit("session") + unit("rc"))
+        mark.write_text("# on\n")
+        self.provision([self.p], dry=False)
+        self.assertIn(f"{launcher} /bin/claude --name 'Shop server' --remote-control", unit("session"))
+        self.assertIn(f"{launcher} /bin/claude remote-control --name", unit("rc"))
+        mark.unlink()
+        self.provision([self.p], dry=False)
+        self.assertNotIn("claude_dev.py", unit("session") + unit("rc"))
+
+    def test_with_the_coordinator_the_broker_channel_and_the_settings_hash_stay(self):
+        (self.root / "shop" / fleet.COORDINATOR_MARK).write_text("# on\n")
+        session = fleet.session_unit(self.p, "/bin/claude", "/bin/tmux", Path("/c/channel-shop--dev.json"))
+        self.assertRegex(session, r"env FACTORY_ROLE=shop/dev \S+ \S+/scripts/claude_dev\.py /bin/claude --name")
+        self.assertIn("--dangerously-load-development-channels server:broker", session)
+        settings = self.root / "shop/.claude/factory/session-settings.json"
+        settings.write_text('{"model": "opus"}\n')
+        (self.root / "shop/.claude/factory/session.env").write_text(
+            'SESSION_ARGS="--settings .claude/factory/session-settings.json"\n')
+        p = fleet.load_projects([("Shop", str(self.root / "shop"))])[0]
+        rc = fleet.rc_unit(p, "/bin/claude", "/bin/tmux")
+        self.assertTrue(rc.startswith(fleet.SETTINGS_MARK))  # provision still restarts it when the file changes
+        self.assertIn("claude_dev.py /bin/claude remote-control", rc)
+        self.assertIn(f"--settings {settings.resolve()}", rc)
 
     def test_refuses_off_linux(self):
         code, out, err = self.provision([self.p], linux=False)

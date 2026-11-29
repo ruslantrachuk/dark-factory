@@ -87,7 +87,11 @@ class AddModuleTest(unittest.TestCase):
                 self.assertEqual(start["matcher"], "")  # startup, resume and compact alike
                 self.assertIn("scripts/agent/session-start.sh\" codex", start["hooks"][0]["command"])
                 conf = tomllib.loads((Path(d) / ".codex/config.toml").read_text())
-                self.assertEqual(conf["default_permissions"], "dark-factory")  # top level, not swallowed by a table
+                self.assertEqual(conf["default_permissions"], "dark-factory")  # the lead only with the coordinator module
+                lead = conf["permissions"]["dark-factory-lead"]
+                self.assertEqual(lead["extends"], ":read-only")
+                self.assertNotIn("write", repr(lead["filesystem"]))
+                self.assertEqual(lead["filesystem"][":workspace_roots"]["**/.env*"], "deny")
                 profile = conf["permissions"]["dark-factory"]
                 self.assertEqual(profile["extends"], ":workspace")
                 roots = profile["filesystem"][":workspace_roots"]
@@ -97,6 +101,7 @@ class AddModuleTest(unittest.TestCase):
                 self.assertIn("glob_scan_max_depth", profile["filesystem"])  # Linux expands `**` itself
                 for secret in ("~/.ssh", "~/.codex/auth.json", "~/.claude/.credentials.json"):
                     self.assertEqual(profile["filesystem"][secret], "deny", secret)
+                    self.assertEqual(lead["filesystem"][secret], "deny", secret)
                 self.assertIs(conf["plugins"]["dark-factory@dark-factory"]["enabled"], True)
                 rules = (Path(d) / ".codex/rules/dark-factory.rules").read_text()
                 self.assertEqual(rules.count('decision = "forbidden"'), rules.count("prefix_rule("))
@@ -133,6 +138,61 @@ class AddModuleTest(unittest.TestCase):
         self.assertTrue((main / ".claude/factory/feature-pipeline.json").is_file())
         self.assertFalse((wt / ".claude/factory").exists())
         self.assertIn(f"Server files (.claude/factory/): {main}", proc.stdout)
+
+    def test_coordinator_puts_its_switch_into_the_main_checkout(self):
+        main, wt = self.project / "main", self.project / "main/.claude/worktrees/dev"
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@t"}
+        subprocess.run(["git", "init", "-q", str(main)], check=True)
+        subprocess.run(["git", "-C", str(main), "commit", "-q", "--allow-empty", "-m", "one"], check=True, env=env)
+        subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", str(wt)], check=True)
+        proc = add(wt, "coordinator")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue((main / ".claude/factory/coordinator.env").is_file())
+        self.assertFalse((wt / ".claude/factory").exists())
+        self.assertFalse((main / "MANIFEST.md").exists())
+        self.assertIn("SKIP (exists)", add(wt, "coordinator").stdout)  # a second run keeps the file
+
+    def test_coordinator_dry_run_writes_nothing(self):
+        proc = add(self.project, "coordinator", "--dry-run")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("coordinator.env", proc.stdout)
+        self.assertFalse((self.project / ".claude").exists())
+
+    def codex_default(self) -> str:
+        lines = (self.project / ".codex/config.toml").read_text().splitlines()
+        return next(line for line in lines if line.startswith("default_permissions"))
+
+    def test_with_agent_codex_the_coordinator_makes_the_codex_session_read_only(self):
+        self.assertEqual(add(self.project, "agent-codex").returncode, 0)
+        self.assertEqual(self.codex_default(), 'default_permissions = "dark-factory"')
+        dry = add(self.project, "coordinator", "--dry-run")
+        self.assertIn('SET: .codex/config.toml default_permissions = "dark-factory-lead"', dry.stdout)
+        self.assertEqual(self.codex_default(), 'default_permissions = "dark-factory"')
+        proc = add(self.project, "coordinator")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.codex_default(), 'default_permissions = "dark-factory-lead"')
+        self.assertIn("[permissions.dark-factory]", (self.project / ".codex/config.toml").read_text())  # the writer stays
+        self.assertFalse((self.project / ".codex/config.toml.bak").exists())
+        self.assertIn("already starts in dark-factory-lead", add(self.project, "coordinator").stdout)
+
+    def test_agent_codex_added_after_the_coordinator_starts_read_only(self):
+        self.assertEqual(add(self.project, "coordinator").returncode, 0)
+        self.assertEqual(add(self.project, "agent-codex").returncode, 0)
+        self.assertEqual(self.codex_default(), 'default_permissions = "dark-factory-lead"')
+
+    def test_without_the_coordinator_agent_codex_keeps_the_writer(self):
+        proc = add(self.project, "agent-codex")
+        self.assertNotIn("dark-factory-lead\" (the read-only lead)", proc.stdout)
+        self.assertEqual(self.codex_default(), 'default_permissions = "dark-factory"')
+
+    def test_an_old_codex_config_without_the_lead_profile_is_left_alone_and_named(self):
+        (self.project / ".codex").mkdir()
+        old = 'default_permissions = "dark-factory"\n\n[permissions.dark-factory]\nextends = ":workspace"\n'
+        (self.project / ".codex/config.toml").write_text(old)
+        proc = add(self.project, "coordinator")
+        self.assertIn("has no [permissions.dark-factory-lead] profile", proc.stdout)
+        self.assertEqual((self.project / ".codex/config.toml").read_text(), old)  # a read-only default without it fails
 
     def test_project_without_a_value_is_refused(self):
         for args in (["release", "--project"], ["release", "--project", ""]):

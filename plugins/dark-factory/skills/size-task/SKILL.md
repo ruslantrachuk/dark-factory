@@ -54,7 +54,10 @@ no branch, no spec until the owner says ok.
 5. After the ok: `trivial` — branch and PR. `small`/`large` — write `openspec/changes/<slug>/` with the
    `openspec` skill (superpowers skills such as brainstorming and writing-plans may help, but they write
    into that folder), then `openspec-to-beads` for the queue when the project has bd. Building a phase in the session: the `plan`,
-   `build-tdd`, `integrate` and `wrap` skills.
+   `build-tdd`, `integrate` and `wrap` skills. With the coordinator module the session edits nothing itself: a
+   trivial change goes straight to a separate builder, and for a phase the coordinator keeps the owner conversation
+   and hands the approved source to a builder for `plan`, `build-tdd` and `integrate`, then an independent review
+   and `wrap`.
 
 ## Output shape
 

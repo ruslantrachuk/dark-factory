@@ -178,6 +178,8 @@ DEFAULT_SPAWN = "worktree"
 DEFAULT_CAPACITY = "3"
 # --settings may name only a file in here (relative to the project); see settings_path
 SETTINGS_DIR = ".claude/factory"
+# The coordinator module (/dark-factory:add coordinator) is on when this file is in the project's main checkout
+COORDINATOR_MARK = f"{SETTINGS_DIR}/coordinator.env"
 # The first line of a remote-control unit: the hash of its --settings file, so provision sees the file changed
 SETTINGS_MARK = "# settings sha256: "
 
@@ -297,6 +299,18 @@ class Project:
         # session's server: a window of theirs would keep that server — the unit's main process — alive after the
         # development session exits, and systemd would never restart it.
         return f"{self.sock}.jobs"
+
+    @property
+    def coordinator(self) -> bool:
+        """The coordinator module is installed: the project's Claude sessions start through claude_dev.py."""
+        return (self.path / COORDINATOR_MARK).is_file()
+
+    def launcher(self, claude: str) -> list[str]:
+        """How a Claude session of this project starts: claude itself, or, with the coordinator module, through the
+        launcher that makes the main conversation a lead which delegates every edit to a separate builder."""
+        if not self.coordinator:
+            return [claude]
+        return [sys.executable, str(PLUGIN_LINK / "scripts/claude_dev.py"), claude]
 
     @property
     def desk(self) -> Path:
@@ -456,7 +470,8 @@ def session_unit(p: Project, claude: str, tmux: str, channel: Path | None = None
         chan = ["--mcp-config", str(channel), "--dangerously-load-development-channels", "server:broker"]
         post = (f"ExecStartPost=-{systemd_quote(sys.executable)} {systemd_quote(str(PLUGIN_LINK / 'scripts/fleet.py'))} "
                 f"confirm-channel {p.sock}\n")
-    cmd = shlex.join([*pre, claude, "--name", name, "--remote-control", name, "-w", DEV_WORKTREE, *p.dev_args, *chan])
+    cmd = shlex.join([*pre, *p.launcher(claude), "--name", name, "--remote-control", name, "-w", DEV_WORKTREE,
+                      *p.dev_args, *chan])
     return tmux_unit(p, tmux, p.sock, cmd, "development session", post)
 
 
@@ -464,8 +479,8 @@ def rc_unit(p: Project, claude: str, tmux: str) -> str:
     # The owner's own sessions, opened from claude.ai: each in its own git worktree. No session pre-created in the
     # main checkout — that one is the development session.
     args = p.session_args
-    cmd = shlex.join([claude, "remote-control", "--name", check_session_name(p.rc_name), "--no-create-session-in-dir",
-                      *args])
+    cmd = shlex.join([*p.launcher(claude), "remote-control", "--name", check_session_name(p.rc_name),
+                      "--no-create-session-in-dir", *args])
     unit = tmux_unit(p, tmux, p.rc_sock, cmd, "new sessions from claude.ai")
     if "--settings" not in args:
         return unit

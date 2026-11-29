@@ -3,6 +3,23 @@
 # Top-level keys stay above every table: TOML puts a key written after a table header into that table.
 default_permissions = "dark-factory"
 
+# The read-only profile. The detached runner (codex_feature.py) uses it for each independent reviewer and the writer
+# profile below for its builder. With the coordinator module (/dark-factory:add coordinator) it is also the
+# interactive session's default: add-module.sh sets default_permissions = "dark-factory-lead" above, and the session
+# delegates writes.
+[permissions.dark-factory-lead]
+extends = ":read-only"
+
+[permissions.dark-factory-lead.filesystem]
+glob_scan_max_depth = 8
+"~/.ssh" = "deny"
+"~/.aws" = "deny"
+"~/.codex/auth.json" = "deny"
+"~/.claude/.credentials.json" = "deny"
+
+[permissions.dark-factory-lead.filesystem.":workspace_roots"]
+"**/.env*" = "deny"
+
 # The permission profile (Codex: Beta). It starts from the built-in workspace profile (read the disk, write the
 # project) and closes the secrets. The network is on; an allowlist of domains does not work from a project layer —
 # it lives in the user's config.toml under the same profile name (the owner's step in the module's MANIFEST.md).

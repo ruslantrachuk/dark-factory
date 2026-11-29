@@ -8,7 +8,7 @@ contract"). The stages are:
   Gate     this script runs the project's test and lint commands in the run's tree. A red gate goes back to the
            builder's thread (resumed, its context kept), at most GATE_RETRIES times.
   Review   a fresh thread with a read-only sandbox reviews the diff through all lenses.
-  Fix      critical and major findings go back to the builder's thread; then the gate again.
+  Fix      critical and major findings go back to the builder's thread; then the gate again. A fresh read-only thread checks critical findings.
 Each stage is `codex exec --json --output-schema` (a resumed thread: `codex exec resume <id>`). No SDK and no Node: the
 CLI is the stable surface.
 
@@ -38,6 +38,8 @@ import tempfile
 import threading
 from pathlib import Path
 
+from codex_project import LEAD_PROFILE, PROFILE
+
 HERE = Path(__file__).resolve().parent
 STATE = Path(os.environ.get("FACTORY_STATE", Path.home() / ".local/state/dark-factory"))
 RUNS = STATE / "codex-runs"
@@ -62,13 +64,23 @@ FIX_SCHEMA = {
     "required": ["ok", "summary", "details", "prBody"],
     "properties": {**STEP, "prBody": {"type": "string"}},
 }
+COVERAGE_ITEM = {
+    "type": "object", "additionalProperties": False, "required": ["scenario", "evidence"],
+    "properties": {"scenario": {"type": "string"}, "evidence": {"type": "string"}},
+}
 REVIEW_SCHEMA = {
-    "type": "object", "additionalProperties": False, "required": ["findings"],
-    "properties": {"findings": {"type": "array", "items": {
+    "type": "object", "additionalProperties": False, "required": ["findings", "coverage"],
+    "properties": {"coverage": {"type": "array", "items": COVERAGE_ITEM}, "findings": {"type": "array", "items": {
         "type": "object", "additionalProperties": False, "required": ["file", "line", "summary", "severity", "fix"],
         "properties": {"file": {"type": "string"}, "line": {"type": "integer"}, "summary": {"type": "string"},
                        "severity": {"type": "string", "enum": ["critical", "major", "minor"]},
                        "fix": {"type": "string"}}}}},
+}
+CHECK_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["checks"],
+    "properties": {"checks": {"type": "array", "items": {
+        "type": "object", "additionalProperties": False, "required": ["id", "resolved", "evidence"],
+        "properties": {"id": {"type": "integer"}, "resolved": {"type": "boolean"}, "evidence": {"type": "string"}}}}},
 }
 MSG_STYLE = ("Message style (commit and PR): addressed to a reviewer and a future reader of the history. Subject: the "
              "essence of the change (Conventional Commits, in the project language, at most ~70 characters). Body: "
@@ -193,12 +205,12 @@ def turn(run: Run, st: dict, prompt: str, schema: dict, *, cwd: Path, read_only:
         schema_file, last = Path(tmp, "schema.json"), Path(tmp, "last.json")
         schema_file.write_text(json.dumps(schema))
         common = ["--json", "--output-schema", str(schema_file), "-o", str(last)] + (["-m", model] if model else [])
-        # read-only as a config override: `codex exec resume` takes no -s, and a resumed review must stay read-only
-        ro = ["-c", 'sandbox_mode="read-only"'] if read_only else []
+        # A named profile retains the project secret fences, including on resumed turns.
+        profile = ["-c", f'default_permissions="{LEAD_PROFILE if read_only else PROFILE}"']
         if resume:
-            cmd = [CODEX, "exec", "resume", *common, *ro, resume, prompt]
+            cmd = [CODEX, "exec", "resume", *common, *profile, resume, prompt]
         else:
-            cmd = [CODEX, "exec", *common, *ro, "-C", str(cwd), prompt]
+            cmd = [CODEX, "exec", *common, *profile, "-C", str(cwd), prompt]
         failed = None
         with subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, text=True) as p:
@@ -255,19 +267,26 @@ def gate(cmds: list[str], cwd: Path) -> tuple[bool, str]:
 
 # --- the prompts --------------------------------------------------------------------------------------------------
 
+def requirements_source(o: argparse.Namespace, root: Path) -> str:
+    if o.change:
+        return (f"the approved OpenSpec change {root}/{o.change.strip('/')}: proposal.md (WHEN/THEN scenarios), "
+                f"design.md when present, tasks.md, ONLY phase {o.phase}.")
+    if o.spec:
+        return f"the ready spec {o.spec}."
+    return f"the description of bd task {o.bd} (`bd -C {root} show {o.bd}`)."
+
+
 def build_prompt(o: argparse.Namespace, s: dict, branch: str, top: Path, root: Path, tree: str,
                  cmds: list[str]) -> str:
+    source = requirements_source(o, root)
     if o.change:
-        source = (f"the approved OpenSpec change {root}/{o.change.strip('/')}: proposal.md (WHEN/THEN scenarios), "
-                  f"design.md when present, tasks.md, ONLY phase {o.phase}. Do not rewrite the spec. A user-visible "
-                  f"feature without the \"Interaction surfaces\" section in proposal.md (surfaces: "
-                  f"{s.get('surfaces') or 'as listed in openspec/README.md §0'}) → stop with ok:false "
-                  f"\"no decision on interaction surfaces\".")
+        source += (f' Do not rewrite the spec. A user-visible feature without the "Interaction surfaces" section '
+                   f'in proposal.md (surfaces: {s.get("surfaces") or "as listed in openspec/README.md §0"}) → '
+                   f'stop with ok:false "no decision on interaction surfaces".')
     elif o.spec:
-        source = f"the ready spec {o.spec}; no such file → stop with ok:false, do not invent a design."
+        source += " No such file → stop with ok:false, do not invent a design."
     else:
-        source = (f"the description of bd task {o.bd} (`bd -C {root} show {o.bd}`). A bug: reproduce it with a "
-                  f"failing test first, then fix the root cause.")
+        source += " A bug: reproduce it with a failing test first, then fix the root cause."
     migrations = ("Migrations are allowed." if s.get("allowMigrations") else
                   "Migrations are FORBIDDEN in this run: if the task cannot be done without one, stop with ok:false "
                   "\"migration required\".")
@@ -302,14 +321,63 @@ def build_prompt(o: argparse.Namespace, s: dict, branch: str, top: Path, root: P
     ])
 
 
-def review_prompt(branch: str, tree: str, base: str, s: dict) -> str:
+def review_prompt(branch: str, tree: str, base: str, s: dict, source: str) -> str:
     inv = f", {s['invariantsDoc']}" if s.get("invariantsDoc") else ""
     return (f"Read-only review of branch {branch} (tree {tree}), the diff `git -C {tree} diff origin/{base}...HEAD`, "
             f"through all lenses at once: the test pyramid (CODING_STANDARDS.md §Test pyramid; a rule a pure function "
             f"could decide, tested only through api or integration, is major; duplicate or excess tests are findings "
             f"too), the project invariants (AGENTS.md, CODING_STANDARDS.md{inv}), simplification, correctness. Read "
             f"the code around the diff too. Findings and severity per docs/review-contract.md; `line` 0 when a "
-            f"finding has no line, `fix` empty when there is no proposal. Change nothing. Answer with {{findings}}.")
+            f"finding has no line, `fix` empty when there is no proposal. Read the acceptance source: {source} "
+            "Start with each in-scope scenario, including omitted behaviour with no diff. In coverage give each "
+            "scenario and evidence: implementation and test locations, a specific manual check still needed, or a "
+            "gap. Report confirmed deviations as findings. Change nothing. Answer with {findings, coverage}.")
+
+
+def valid_review(review: dict) -> bool:
+    if not isinstance(review, dict):
+        return False
+    coverage, findings = review.get("coverage"), review.get("findings")
+    if not isinstance(coverage, list) or not coverage or not isinstance(findings, list):
+        return False
+    for row in coverage:
+        if not isinstance(row, dict) or not all(isinstance(row.get(k), str) and row[k].strip()
+                                                for k in ("scenario", "evidence")):
+            return False
+    for finding in findings:
+        if not isinstance(finding, dict) or finding.get("severity") not in ("critical", "major", "minor"):
+            return False
+        if type(finding.get("line")) is not int or not all(isinstance(finding.get(k), str)
+                                                           for k in ("summary", "file", "fix")):
+            return False
+    return True
+
+
+def check_critical(run: Run, blockers: list[dict], app: str, model: str | None) -> tuple[list, list]:
+    revision = git("rev-parse", "HEAD", cwd=Path(app))
+    stage = f"verify-{revision}"
+    indexed = [dict(f, id=i) for i, f in enumerate(blockers, 1)]
+    prompt = (f"Verify critical findings on the final revision {revision} in {app}. Read the actual code and "
+              "tests at that commit. For each supplied id return one check with id, resolved (true only when "
+              "the defect is absent) and specific evidence. Change nothing. Findings: " + json.dumps(indexed))
+    reply = step(run, stage, prompt, CHECK_SCHEMA, cwd=Path(app), read_only=True, model=model)
+    if git("rev-parse", "HEAD", cwd=Path(app)) != revision:
+        raise Stop("incomplete: revision changed during verification")
+    checks = reply.get("checks") if isinstance(reply, dict) else None
+    checks = checks if isinstance(checks, list) else []
+    verified, remaining = [], []
+    for i, finding in enumerate(blockers, 1):
+        rows = [r for r in checks if isinstance(r, dict) and type(r.get("id")) is int and r["id"] == i]
+        if (len(rows) == 1 and type(rows[0].get("resolved")) is bool and
+                isinstance(rows[0].get("evidence"), str) and rows[0]["evidence"].strip()):
+            check = rows[0]
+        else:
+            check = {"id": i, "resolved": False, "evidence": "Missing or invalid independent check."}
+            run.stage(stage).pop("result", None)  # retry an incomplete answer in its read-only thread on resume
+        verified.append(check)
+        if not check["resolved"]:
+            remaining.append(finding)
+    return verified, remaining
 
 
 def fix_prompt(findings: list[dict], cmds: list[str], pr_body: str) -> str:
@@ -360,6 +428,8 @@ def run_feature(o: argparse.Namespace) -> dict:
         app = build.get("appDir") or tree
         if not Path(app).is_dir():
             raise Stop(f"session build failed: no working tree {app}")
+        if run.data.get("finishedRevision") and git("rev-parse", "HEAD", cwd=Path(app)) != run.data["finishedRevision"]:
+            raise Stop("incomplete: revision changed since handoff; review the new revision in a new run")
         pr_body = build.get("prBody") or ""
         res.update(appDir=app, slices=build.get("slices", []), assumptions=build.get("assumptions", []))
 
@@ -385,9 +455,30 @@ def run_feature(o: argparse.Namespace) -> dict:
                 pr_body = again.get("prBody") or pr_body
 
         green("build")
-        review = step(run, "review", review_prompt(branch, app, o.base, s), REVIEW_SCHEMA, cwd=top, read_only=True,
-                      model=models.get("review"))
-        findings = review.get("findings", [])
+        # Older saved runs have no scenario evidence. Their fix and gate attest to the old findings.
+        stages = run.data["stages"]
+        cached = stages.get("review", {}).get("result")
+        if isinstance(cached, dict) and "coverage" not in cached:
+            for name in list(stages):
+                if name in ("review", "fix", "gate-fix") or name.startswith("regate-fix-"):
+                    del stages[name]
+            run.save()
+        source = requirements_source(o, root)
+        review_state = run.stage("review")
+        head = git("rev-parse", "HEAD", cwd=Path(app))
+        if "fix" not in stages and review_state.get("revision", head) != head:
+            raise Stop("incomplete: revision changed before review completed")
+        review_state.setdefault("revision", head)
+        review = step(run, "review", review_prompt(branch, app, o.base, s, source), REVIEW_SCHEMA,
+                      cwd=top, read_only=True, model=models.get("review"))
+        if not valid_review(review):
+            run.stage("review").pop("result", None)
+            raise Stop("incomplete: review did not supply valid findings and scenario evidence")
+        if "fix" not in stages and git("rev-parse", "HEAD", cwd=Path(app)) != review_state["revision"]:
+            raise Stop("incomplete: revision changed during review")
+        findings = review["findings"]
+        blockers = [f for f in findings if f["severity"] == "critical"]
+        res.update(findings=findings, coverage=review["coverage"], blockers=blockers, blockerChecks=[])
         fixable = [f for f in findings if f.get("severity") != "minor"]
         fix = None
         if fixable:
@@ -396,10 +487,22 @@ def run_feature(o: argparse.Namespace) -> dict:
             if fix.get("ok"):
                 pr_body = fix.get("prBody") or pr_body
                 green("fix")
-        blockers = [] if fix is None or fix.get("ok") else [f for f in findings if f.get("severity") == "critical"]
+                if blockers:
+                    res["blockerChecks"], blockers = check_critical(run, blockers, app, models.get("review"))
+        evidence = [f"Acceptance evidence at `{review_state['revision']}`", ""]
+        evidence.extend(f"- {row['scenario']} — {row['evidence']}" for row in review["coverage"])
+        if res["blockerChecks"]:
+            evidence.extend(["", "Critical findings after fixes", ""])
+            for finding, check in zip(res["blockers"], res["blockerChecks"]):
+                status = "resolved" if check["resolved"] else "open"
+                evidence.append(f"- {finding['summary']} ({status}) — {check['evidence']}")
+        # Keep wrap's section order and the final Task line. Put the evidence at the end of Done.
+        before, heading, after = pr_body.partition("\n## Decisions")
+        pr_body = before.rstrip() + "\n\n" + "\n".join(evidence) + "\n" + heading + after
         problems = [p for p in (fixable and not (fix and fix.get("ok")) and "review fixes not applied",
                                 blockers and f"{len(blockers)} critical review blocker(s) remain") if p]
-        res.update(error="incomplete: " + "; ".join(problems) if problems else None, findings=findings, fix=fix,
+        run.data["finishedRevision"] = git("rev-parse", "HEAD", cwd=Path(app))
+        res.update(error="incomplete: " + "; ".join(problems) if problems else None, fix=fix,
                    blockers=blockers, prBody=pr_body,
                    note=f"Automatic boundary: a local commit on branch {branch} (tree {app}). Before merge: review "
                         f"the assumptions and the PR description (prBody; open the PR with it: gh pr create --draft "

@@ -11,6 +11,7 @@ function load(name) {
   return new Function('args', 'agent', 'parallel', 'pipeline', 'log', 'phase', 'workflow', 'budget', 'return (async () => {' + src + '\n})()')
 }
 const calls = []
+const trace = []
 const types = new Map() // label -> agentType of the first call with it
 function mkEnv(name, canned, depth) {
   const log = (m) => console.log(`  [${name}] ${m}`)
@@ -18,6 +19,7 @@ function mkEnv(name, canned, depth) {
   const agent = async (prompt, opts = {}) => {
     const label = opts.label || '?'
     calls.push(`${name}:${label}`)
+    if (process.env.DRYRUN_TRACE) trace.push({ name, label, prompt, agentType: opts.agentType })
     if (!types.has(label)) types.set(label, opts.agentType)
     for (const [re, fn] of canned) if (re.test(label)) return typeof fn === 'function' ? fn(prompt, opts) : fn
     return { ok: true, summary: 'stub ' + label, details: '' }
@@ -41,6 +43,7 @@ function mkEnv(name, canned, depth) {
 }
 // The PR description the wrap-up and integration agents return (merge-feature.sh requires these sections).
 const PR_BODY = '## Done\nx\n\n## Decisions\nnone\n\n## Open questions\nnone'
+const COVERAGE = [{ scenario: 'deliver', evidence: 'test_delivery covers the request' }]
 const CANNED = {
   'feature-core.js': [
     [/^plan$/, { tasks: [
@@ -51,9 +54,11 @@ const CANNED = {
     [/^impl:/, (p, o) => ({ bdId: o.label.slice(5), status: 'done', filesChanged: ['f'], testFiles: ['t'], testsAdded: 3, assumptions: ['a1'], summary: 's' })],
     // session mode: one entry per subtask the prompt lists
     [/^build:/, (p) => ({ results: [...p.matchAll(/"id":"([^"]+)"/g)].map((m) => ({ bdId: m[1], status: 'done', filesChanged: ['f'], testFiles: ['t'], testsAdded: 2, assumptions: [], summary: 's' })) })],
-    [/^review/, { dimension: 'combined', findings: [{ file: 'f', summary: 'x', severity: 'major', fix: 'y' }, { file: 'g', summary: 'z', severity: 'minor' }] }],
+    [/^review/, { dimension: 'combined', coverage: COVERAGE, reviewedRevision: 'a'.repeat(40), findings: [{ file: 'f', summary: 'x', severity: 'major', fix: 'y' }, { file: 'g', summary: 'z', severity: 'minor' }] }],
   ],
   'feature-auto.js': [
+    [/^review$/, { coverage: COVERAGE, reviewedRevision: 'a'.repeat(40), findings: [] }],
+    [/^session-build$/, { ok: true, appDir: '/home/dev/app/tree', prBody: PR_BODY }],
     [/^repo-root$/, { ok: true, summary: '/home/dev/app' }],
     [/^triage$/, { ok: true, summary: 'full', details: 'migration' }],
     [/^plan$/, { title: 'Delivery log', tasks: [
@@ -65,9 +70,10 @@ const CANNED = {
     [/^replan$/, { title: 'Delivery log v2', tasks: [{ key: '3.1', title: 'a', files: ['x'], testPlan: 't', acceptance: 'c', blockedBy: [] }, { key: '3.2', title: 'b', files: ['y'], testPlan: 't', acceptance: 'c', blockedBy: ['3.1'] }], assumptions: ['A'], requirementMap: [], migrationNeeded: true }],
     [/^critic:recheck$/, { approved: true, issues: [] }],
     [/^bridge$/, { ok: true, summary: 'ok', ids: ['proj-x.1', 'proj-x.2'] }],
-    [/^integrate$/, { ok: true, summary: 'integrated', details: 'fast 10 passed', prBody: PR_BODY }],
+    [/^integrate$/, { ok: true, summary: 'integrated', reviewInputsUnchanged: true, details: 'fast 10 passed', prBody: PR_BODY }],
   ],
   'feature-lite.js': [
+    [/^lite-review$/, { coverage: COVERAGE, reviewedRevision: 'a'.repeat(40), findings: [] }],
     [/^lite-build$/, { ok: true, branch: 'b', filesChanged: ['a'], testsAdded: 1, gatesPassed: true, assumptions: [], summary: 's' }],
     [/^lite-wrap$/, { ok: true, summary: 'wrapped', details: 'proj-x', prBody: PR_BODY }],
   ],
@@ -85,6 +91,7 @@ for (const [label, resp] of Object.entries(OVERRIDES)) for (const k of Object.ke
 console.log(`=== ${which} ${JSON.stringify(args)}`)
 const res = await run(which, args)
 console.log('RESULT:', JSON.stringify(res, null, 1).slice(0, 1500))
+if (process.env.DRYRUN_TRACE) console.log('TRACE:', JSON.stringify({ calls: trace, result: res }))
 console.log('AGENTS:', calls.join(', '))
 // The agent cap holds across nesting: the run's own count matches the stub's, and never passes args.maxAgents.
 console.log(`ERROR: ${res && res.error}; agents ${calls.length}, reported ${res && res.agentsUsed} of ${res && res.maxAgents}`)
