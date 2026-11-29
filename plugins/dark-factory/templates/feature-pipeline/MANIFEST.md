@@ -152,7 +152,7 @@ for some roles. Nothing needs a secret or a server.
   inherit the session's. A project overrides in the settings file by full id (e.g. a stronger model for `plan` and
   `review`, a cheaper one for `implement`), or replaces a whole role with `.claude/agents/<name>.md`.
 - **Unattended runs.** The pipeline is token-expensive; it is for big tasks left to run alone. In an interactive session
-  use the `size-task` and `feature-sanity-check` skills and the `tech-lead`, `product-owner`, `reviewer` roles directly.
+  the lead can call the preparation roles directly. Delegate implementation and code fixes to a separate builder, and review to a fresh reader.
 - **Surface gate**: a user-visible feature without an "Interaction surfaces" section in the proposal stops at Plan.
 - **One heavy gate per run**: the rounds run scoped tests; Integrate runs the fast suite, ruff and (with `dbTests`) the
   db lane once, in shards when it exceeds the 600 s command limit.

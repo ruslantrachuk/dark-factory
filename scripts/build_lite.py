@@ -33,7 +33,7 @@ LITE = ROOT / "plugins" / "dark-factory-lite"
 SOURCES = ROOT / "scripts" / "lite"
 
 SKILLS = ["size-task", "wsjf", "plan", "build-tdd", "integrate", "wrap"]
-AGENTS = ["tech-lead", "product-owner", "reviewer", "builder"]
+AGENTS = ["coordinator", "operator", "tech-lead", "product-owner", "reviewer", "builder"]
 CASES_DIR = "evals"  # the CLI's default folder for skill-check cases
 
 # Role text that speaks of preloaded skills: the light roles name the skills to use instead.
@@ -76,6 +76,9 @@ def role(text: str) -> str:
         if value and not (value.startswith('"') or value.startswith("'")):
             value = json.dumps(value, ensure_ascii=False)
         out.append(f"{key}: {value}" if value else f"{key}:")
+    # Agent(type) contains commas inside parentheses. Keep its tool list intact; rename plugin
+    # prefixes in frontmatter as well as prose so the lite coordinator can find its own builders.
+    out = [rename(line) for line in out]
     for old, new in ROLE_TEXT:
         body = body.replace(old, new)
     return "---\n" + "\n".join(out) + "\n---\n" + rename(body)

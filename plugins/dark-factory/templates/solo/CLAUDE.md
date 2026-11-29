@@ -10,5 +10,7 @@ Fences are enforced by the dark-factory plugin's hooks, not only by this text. L
 5. **A finding along the way is a proposal, not an authorization.** Scope comes from the request.
 6. **Quota:** near the subscription limit the quota guard stops new work; save the state, and if you work autonomously, schedule a continuation for the time it names.
 
+For development, start the lead with the full plugin's `python3 <plugin>/scripts/claude_dev.py claude` (the `dark-factory:coordinator` role). The lead delegates every implementation write and fix to a separate builder, including trivial and interactive tasks. If the builder cannot be dispatched, stop before edits. Use a separate reviewer for acceptance. A bare session must use the same handoff, but its tools may allow direct edits.
+
 Bypass is for a human only: restart the session with `GUARD=off claude` (quota: `QUOTA_GUARD=off`).
 <!-- /dark-factory:solo-kit -->

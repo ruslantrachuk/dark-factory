@@ -417,6 +417,7 @@ class FixSessionTest(unittest.TestCase):
         self.assertIn("vulnfix", args)
         self.assertEqual(args[args.index("-c") + 1], str(self.p))
         cmd = args[-1]
+        self.assertIn("claude_dev.py", cmd)
         self.assertIn("--remote-control", cmd)
         self.assertIn("Security fix · shop", cmd)
         self.assertIn("-w vulnfix-", cmd)
@@ -459,7 +460,9 @@ class FixSessionTest(unittest.TestCase):
         quiet(vulns.check, self.p, FakeNet())
         args = json.loads((self.bin / "tmux.log").read_text().splitlines()[0])
         cmd = args[args.index("-c") + 2:]
-        self.assertTrue(cmd[0].endswith("/claude"))
+        self.assertEqual(cmd[0], sys.executable)
+        self.assertTrue(cmd[1].endswith("/claude_dev.py"))
+        self.assertTrue(cmd[2].endswith("/claude"))
         self.assertIn("--remote-control", cmd)  # separate words, not one shell string
 
     def test_a_session_left_open_for_a_day_is_closed_for_the_next_fix(self):

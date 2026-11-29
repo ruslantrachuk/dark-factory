@@ -456,7 +456,7 @@ def session_unit(p: Project, claude: str, tmux: str, channel: Path | None = None
         chan = ["--mcp-config", str(channel), "--dangerously-load-development-channels", "server:broker"]
         post = (f"ExecStartPost=-{systemd_quote(sys.executable)} {systemd_quote(str(PLUGIN_LINK / 'scripts/fleet.py'))} "
                 f"confirm-channel {p.sock}\n")
-    cmd = shlex.join([*pre, claude, "--name", name, "--remote-control", name, "-w", DEV_WORKTREE, *p.dev_args, *chan])
+    cmd = shlex.join([*pre, sys.executable, str(PLUGIN_LINK / "scripts/claude_dev.py"), claude, "--name", name, "--remote-control", name, "-w", DEV_WORKTREE, *p.dev_args, *chan])
     return tmux_unit(p, tmux, p.sock, cmd, "development session", post)
 
 
@@ -464,7 +464,7 @@ def rc_unit(p: Project, claude: str, tmux: str) -> str:
     # The owner's own sessions, opened from claude.ai: each in its own git worktree. No session pre-created in the
     # main checkout — that one is the development session.
     args = p.session_args
-    cmd = shlex.join([claude, "remote-control", "--name", check_session_name(p.rc_name), "--no-create-session-in-dir",
+    cmd = shlex.join([sys.executable, str(PLUGIN_LINK / "scripts/claude_dev.py"), claude, "remote-control", "--name", check_session_name(p.rc_name), "--no-create-session-in-dir",
                       *args])
     unit = tmux_unit(p, tmux, p.rc_sock, cmd, "new sessions from claude.ai")
     if "--settings" not in args:

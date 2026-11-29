@@ -54,6 +54,8 @@ capable of finding something.
 
 ## Spec skeptic (proposal / design)
 
+The [OpenSpec preparation guide](../openspec/README.md#spec-skeptic-before-implement-large-changes) describes the document-only comprehension pass before the skeptic opens the repository.
+
 For a large release, before implement — a separate fresh read-only run that tries to
 **refute the spec's factual claims about the codebase**: files, symbols, dependencies,
 integrations, current behaviour. It catches the "confident nonsense" of the context that wrote the spec itself.
@@ -63,6 +65,10 @@ the name / location / contract is materially different; **minor** — an inaccur
 plan. Finding format and triage — this same contract.
 
 ## Result format (for workflows)
+
+For a feature, start from the approved phase's scenarios. For each, identify its observable outcome, the implementation that provides it, and the test or manual check that demonstrates it. Label outstanding manual checks explicitly. A requirement with no implementation can be absent from the entire diff.
+
+When Fix reports success after a critical finding, a fresh reviewer checks that finding on the resulting branch. Keep a disputed finding or a missing verification visible to the owner. With two critical findings, evidence that resolves the first only closes the first.
 
 The feature pipeline enforces this shape with a schema; a reviewer by hand reports the same fields.
 

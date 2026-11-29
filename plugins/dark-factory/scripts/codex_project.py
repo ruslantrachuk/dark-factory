@@ -140,6 +140,21 @@ def read_config(server: AppServer, root: Path) -> dict:
     return server.call("config/read", {"cwd": str(root)}).get("config") or {}
 
 
+def role_profiles_active(config: dict) -> bool:
+    profiles = config.get("permissions") or {}
+    lead, builder = profiles.get(LEAD_PROFILE) or {}, profiles.get(PROFILE) or {}
+    if (config.get("default_permissions") != LEAD_PROFILE or lead.get("extends") != ":read-only" or
+            builder.get("extends") != ":workspace"):
+        return False
+
+    def permits_write(rule) -> bool:
+        if isinstance(rule, dict):
+            return any(permits_write(child) for child in rule.values())
+        return rule == "write"
+
+    return not permits_write(lead.get("filesystem"))
+
+
 def report(server: AppServer, root: Path) -> dict:
     config = read_config(server, root)
     found, warnings, errors = hooks(server, root)
@@ -148,7 +163,7 @@ def report(server: AppServer, root: Path) -> dict:
         "project": str(root),
         "trusted": trust_level(config, root) == "trusted",
         "plugin": plugin_state(config),
-        "profile": config.get("default_permissions") == LEAD_PROFILE,
+        "profile": role_profiles_active(config),
         "module": module,
         "hooks": [{"key": h.get("key"), "event": h.get("eventName"), "status": h.get("trustStatus")} for h in found],
         "warnings": warnings,

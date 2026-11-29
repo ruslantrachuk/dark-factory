@@ -47,6 +47,14 @@ class InitKitTest(unittest.TestCase):
         return sorted(str(p.relative_to(self.project)) for p in self.project.rglob("*")
                       if p.is_file() and p.relative_to(self.project).parts[0] != ".git")
 
+    def test_old_solo_contract_picks_up_delegation_once_without_replacing_local_notes(self):
+        policy = self.project / "CLAUDE.md"
+        policy.write_text("# Team rules\n<!-- dark-factory:solo-kit -->\nLocal rule.\n<!-- /dark-factory:solo-kit -->\n")
+        run(self.project, "--apply")
+        run(self.project, "--apply")
+        self.assertEqual(policy.read_text().count("dark-factory:coordinator"), 1)
+        self.assertIn("Local rule.", policy.read_text())
+
     def test_dry_run_writes_nothing(self):
         out = run(self.project)
         self.assertIn("CREATE: scripts/merge-feature.sh", out)

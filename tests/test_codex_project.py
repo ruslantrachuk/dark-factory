@@ -43,6 +43,7 @@ for line in sys.stdin:
     elif method == "config/read":
         result = {"config": {"projects": {p: {"trust_level": "trusted"} for p in s.get("trusted", [])},
                              "plugins": s.get("plugins", {}),
+                             "permissions": s.get("permissions", {}),
                              **({"default_permissions": s["profile"]} if s.get("profile") and
                                 params.get("cwd") in s.get("trusted", []) else {})}}
     elif method == "hooks/list":
@@ -86,6 +87,8 @@ class CodexProjectTest(unittest.TestCase):
         self.write_state({
             "plugins": {"dark-factory@dark-factory": {"enabled": True}},
             "profile": "dark-factory-lead",
+            "permissions": {"dark-factory-lead": {"extends": ":read-only"},
+                            "dark-factory": {"extends": ":workspace"}},
             "hooks": [{"key": f"{self.root}/.codex/hooks.json:session_start:0:0", "event": "sessionStart",
                        "hash": "p1", "project": True},
                       {"key": "dark-factory@dark-factory:hooks/hooks.json:pre_tool_use:0:0", "event": "preToolUse",
@@ -117,6 +120,18 @@ class CodexProjectTest(unittest.TestCase):
         self.assertIn("✗ permission profile", proc.stdout)
         self.assertIn("untrusted", proc.stdout)
         self.assertIn("skipped silently until approved", proc.stdout)
+
+    def test_default_profile_name_alone_does_not_establish_read_only_role(self):
+        self.assertEqual(self.run_script("setup").returncode, 0)
+        for lead in [{}, {"extends": ":workspace"},
+                     {"extends": ":read-only", "filesystem": {":workspace_roots": {"src": "write"}}}]:
+            with self.subTest(lead=lead):
+                state = self.read_state()
+                state["permissions"]["dark-factory-lead"] = lead
+                self.write_state(state)
+                result = self.run_script("check", "--json")
+                self.assertEqual(result.returncode, 1)
+                self.assertFalse(json.loads(result.stdout)["profile"])
 
     def test_setup_trusts_the_project_and_approves_the_project_and_plugin_hooks(self):
         proc = self.run_script("setup")

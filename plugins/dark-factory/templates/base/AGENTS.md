@@ -15,7 +15,12 @@
 
 ## ⚡ Operating contract (always read first)
 
-Seven inviolable rules. Details are further down the file; here is what must not be broken.
+The leading conversation coordinates every implementation, including trivial changes, tests, migrations,
+configuration and repairs after a failed gate. It reads, settles scope with the owner and dispatches a
+separate writable builder on the work branch. The builder writes and runs the gates. A fresh reviewer
+examines the result. If delegation is unavailable, stop before edits. This also applies to direct invocation
+of a stage skill and to shell commands. Delegate recording a spec or an authorized git/board operation
+when the coordinator is read-only; keep the owner's decisions and existing release permissions in force.
 
 1. **Code goes out only through the standard procedure** (`ship` skill): push of the work branch → PR → green CI → your own review → merge by `scripts/merge-feature.sh <branch> [title]`. A bare `gh pr merge` is denied by the guard. Do not read or print tokens/credentials by hand.
 2. **The work queue is beads** (`bd ready` → claim → close). The board (Linear, `board` skill) holds human umbrella cards; the machine queue is not mirrored to the board. **One task card = one branch/PR.**
@@ -35,7 +40,7 @@ The source of truth for "where am I" is the per-machine marker `.claude/env` (gi
 - A command `/dark-factory:x` is the skill `$dark-factory:x`.
 - The variable `CLAUDE_PLUGIN_ROOT` in a skill's command means the plugin's folder: the folder that contains `skills/`, two levels above that skill's `SKILL.md`. Claude Code substitutes it into the skill's text; Codex sets it only for hooks, so under Codex fill in the path yourself.
 - Some tools exist only in Claude Code: Workflow, AskUserQuestion, SendMessage, CronCreate/ScheduleWakeup, Remote Control. When a skill relies on one of them, follow the skill's Codex path:
-  - a Workflow run → the same stages in this session by the stage skills;
+  - a Workflow run → the detached Codex runner, or a separate writable builder for the interactive stage skills;
   - a question → ask in plain text;
   - another session → the role broker;
   - remote access → `codex remote-control`.
@@ -105,7 +110,7 @@ The route comes from the size the owner approved: a `trivial` change has no plan
 | Bug fix | `systematic-debugging` → `test-driven-development` |
 | Refactoring | the approved size's route → `test-driven-development` |
 | Approved spec → execution | `openspec-to-beads` (phases → bd graph) |
-| Approved phase → code in this session | `dark-factory:plan` → `dark-factory:build-tdd` per slice → `dark-factory:integrate` → `reviewer` role → `dark-factory:wrap` |
+| Approved phase → delegated implementation | `dark-factory:plan` → `dark-factory:build-tdd` per slice → `dark-factory:integrate` → `reviewer` role → `dark-factory:wrap` |
 | Any commit | `verification-before-completion` |
 
 The skill names are those of the [Superpowers](https://github.com/obra/superpowers) plugin (recommended); without it, follow the same steps by hand. Superpowers skills are working tools: whatever they write (design, plan) goes into `openspec/changes/<slug>/`, never into a separate specs or plans folder. TDD is mandatory (RED → GREEN → REFACTOR); brainstorming comes before the proposal of a new feature; the plan of a phase is `dark-factory:plan` (Superpowers `writing-plans` is not a second plan). The `dark-factory:` stage skills are the same rules the feature pipeline follows; launch the pipeline (`/dark-factory:feature`) only for a run you leave alone; it builds in `session` mode by default, `--mode pipeline` only for a wide phase of independent slices.

@@ -14,7 +14,7 @@
 
 ## Choosing the execution path (confirm with the human BEFORE starting)
 
-The size comes first: the `size-task` verdict (`trivial` / `small` / `large`) with the owner's ok. In an attended session the feature is built here, by the stage skills (`dark-factory:plan` → `build-tdd` → `integrate` → the `reviewer` role → `wrap`). The feature pipeline (`/dark-factory:feature`) is only for a run left alone: it takes the approved size as its path (lite for a small self-contained feature, full otherwise) and builds in `session` mode unless told `--mode pipeline` for a wide phase of independent slices. An agent sizes the work only when no size is given. Orchestration costs several times the simple path for the same deliverables, so the path is chosen explicitly.
+The size comes first: the `size-task` verdict (`trivial` / `small` / `large`) with the owner's ok. In an attended session the lead hands the approved source to a separate builder and arranges independent review. The builder uses the stage skills (`dark-factory:plan` → `build-tdd` → `integrate` → the `reviewer` role → `wrap`). The feature pipeline (`/dark-factory:feature`) is only for a run left alone: it takes the approved size as its path (lite for a small self-contained feature, full otherwise) and builds in `session` mode unless told `--mode pipeline` for a wide phase of independent slices. An agent sizes the work only when no size is given. Orchestration costs several times the simple path for the same deliverables, so the path is chosen explicitly.
 
 ## Commit and PR messages — human-readable
 

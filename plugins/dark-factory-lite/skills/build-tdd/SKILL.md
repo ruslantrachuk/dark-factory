@@ -12,6 +12,13 @@ description: >
 > Part of dark-factory-lite, the light edition of dark-factory. The method is the Superpowers `test-driven-development` skill (use it when it is
 > installed); this skill adds what is specific to the factory.
 
+## Who runs this skill
+
+A direct request to build, including a one-line change or bug fix, goes from the leading conversation to a
+separate builder with the worktree, slice, original requirements and acceptance criteria. The builder carries
+out the steps below. The coordinator can inspect evidence and decide scope. If a writable builder cannot
+start, report the blocker before editing code, tests, generated files or configuration, including through a shell.
+
 ## Steps
 
 1. **Read the slice:** `bd show <id>` (without a bd queue, its entry in `tasks.md` or the task text) — its FILES,
