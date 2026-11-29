@@ -11,6 +11,8 @@ would say so. This script does what the Codex TUI does when the owner approves t
   codex_project.py check [--project DIR] [--json]   report; exit 0 when everything is in force, 1 otherwise
   codex_project.py domains <domain,domain,…>        the network allowlist of the permission profile, in the user's
                                                     config (a project layer cannot narrow the network by domain)
+  codex_project.py session-start                    the plugin's SessionStart hook: with the coordinator module, tells
+                                                    a Codex session it is the read-only lead (hook JSON on stdin)
 
 The project is the main checkout of the git repository at DIR (default: the current directory): a git worktree
 inherits the main checkout's trust and approvals. Writes go to the user's config.toml of $CODEX_HOME (~/.codex).
@@ -147,6 +149,30 @@ def default_profile(root: Path) -> str:
     return LEAD_PROFILE if (root / COORDINATOR_MARK).is_file() else PROFILE
 
 
+LEAD_CONTEXT = """The coordinator module is on in this project: this Codex session is the read-only development lead \
+(permission profile dark-factory-lead). Do not edit code, tests, configuration, generated files or specs yourself, \
+a one-line fix included. Hand each implementation to the detached runner, which builds in the writer profile and \
+reviews with fresh read-only reviewers: `codex_feature.py run` (skill dark-factory:feature, "The runner"; it needs \
+escalated permissions, which the human approves), then follow it with `codex_feature.py status`. If the runner cannot \
+start, stop before writing and report what is missing. If this session can write files, its profile is not the lead's: \
+say so and run `codex_project.py check`."""
+
+
+def session_start(hook: dict) -> str:
+    """The lead's instructions for a Codex session in a project with the coordinator module, else nothing. Claude Code
+    gets its role from claude_dev.py (--agent dark-factory:coordinator); Codex has no role flag, so the hook says it."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from guard import is_codex  # one rule for "this hook runs in Codex"
+    cwd = hook.get("cwd")
+    if not is_codex(hook) or not isinstance(cwd, str) or not cwd:
+        return ""
+    try:
+        root = main_checkout(Path(cwd))
+    except (CodexError, OSError, IndexError):
+        return ""
+    return LEAD_CONTEXT if default_profile(root) == LEAD_PROFILE else ""
+
+
 def role_profiles_active(config: dict, expected: str = PROFILE) -> bool:
     """The expected default profile is in force, and both profiles are defined: the detached runner's review turns
     use the read-only lead whichever profile the interactive session starts with."""
@@ -245,11 +271,20 @@ def print_report(r: dict, approved: list[str] | None = None) -> None:
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("command", choices=("setup", "check", "domains"))
+    ap.add_argument("command", choices=("setup", "check", "domains", "session-start"))
     ap.add_argument("domains", nargs="?", default="")
     ap.add_argument("--project", default=".")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if a.command == "session-start":  # a hook: never fails the session
+        try:
+            hook = json.loads(sys.stdin.read() or "{}")
+            text = session_start(hook) if isinstance(hook, dict) else ""
+        except Exception:  # noqa: BLE001
+            text = ""
+        if text:
+            print(text)
+        return 0
     # PATH and the user's bin directories, as the fleet's units see them (provision may run from a shell without them)
     path = os.pathsep.join([os.environ.get("PATH", ""), *(str(Path.home() / d) for d in (".local/bin", "bin"))])
     codex = shutil.which("codex", path=path)

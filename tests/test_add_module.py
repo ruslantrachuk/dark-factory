@@ -159,6 +159,41 @@ class AddModuleTest(unittest.TestCase):
         self.assertIn("coordinator.env", proc.stdout)
         self.assertFalse((self.project / ".claude").exists())
 
+    def codex_default(self) -> str:
+        lines = (self.project / ".codex/config.toml").read_text().splitlines()
+        return next(line for line in lines if line.startswith("default_permissions"))
+
+    def test_with_agent_codex_the_coordinator_makes_the_codex_session_read_only(self):
+        self.assertEqual(add(self.project, "agent-codex").returncode, 0)
+        self.assertEqual(self.codex_default(), 'default_permissions = "dark-factory"')
+        dry = add(self.project, "coordinator", "--dry-run")
+        self.assertIn('SET: .codex/config.toml default_permissions = "dark-factory-lead"', dry.stdout)
+        self.assertEqual(self.codex_default(), 'default_permissions = "dark-factory"')
+        proc = add(self.project, "coordinator")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.codex_default(), 'default_permissions = "dark-factory-lead"')
+        self.assertIn("[permissions.dark-factory]", (self.project / ".codex/config.toml").read_text())  # the writer stays
+        self.assertFalse((self.project / ".codex/config.toml.bak").exists())
+        self.assertIn("already starts in dark-factory-lead", add(self.project, "coordinator").stdout)
+
+    def test_agent_codex_added_after_the_coordinator_starts_read_only(self):
+        self.assertEqual(add(self.project, "coordinator").returncode, 0)
+        self.assertEqual(add(self.project, "agent-codex").returncode, 0)
+        self.assertEqual(self.codex_default(), 'default_permissions = "dark-factory-lead"')
+
+    def test_without_the_coordinator_agent_codex_keeps_the_writer(self):
+        proc = add(self.project, "agent-codex")
+        self.assertNotIn("dark-factory-lead\" (the read-only lead)", proc.stdout)
+        self.assertEqual(self.codex_default(), 'default_permissions = "dark-factory"')
+
+    def test_an_old_codex_config_without_the_lead_profile_is_left_alone_and_named(self):
+        (self.project / ".codex").mkdir()
+        old = 'default_permissions = "dark-factory"\n\n[permissions.dark-factory]\nextends = ":workspace"\n'
+        (self.project / ".codex/config.toml").write_text(old)
+        proc = add(self.project, "coordinator")
+        self.assertIn("has no [permissions.dark-factory-lead] profile", proc.stdout)
+        self.assertEqual((self.project / ".codex/config.toml").read_text(), old)  # a read-only default without it fails
+
     def test_project_without_a_value_is_refused(self):
         for args in (["release", "--project"], ["release", "--project", ""]):
             proc = subprocess.run(["bash", str(HERE / "add-module.sh"), *args], capture_output=True, text=True)

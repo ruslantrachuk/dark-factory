@@ -228,6 +228,41 @@ class CodexProjectTest(unittest.TestCase):
                                env=env, timeout=30)
         self.assertEqual(empty.returncode, 2)
 
+    def session_start(self, hook, codex_home=None) -> subprocess.CompletedProcess:
+        env = {**self.git_env(), "CODEX_HOME": str(codex_home or self.home)}
+        return subprocess.run([sys.executable, str(SCRIPT), "session-start"], input=hook, capture_output=True,
+                              text=True, env=env, timeout=30)
+
+    def test_session_start_tells_a_codex_session_it_is_the_lead_only_with_the_module(self):
+        rollout = str(self.home / "sessions/2026/11/29/rollout-x.jsonl")
+        codex = json.dumps({"cwd": self.root, "transcript_path": rollout, "hook_event_name": "SessionStart"})
+        quiet = self.session_start(codex)
+        self.assertEqual((quiet.returncode, quiet.stdout), (0, ""))  # no module: the session builds itself
+        mark = Path(self.root) / ".claude/factory/coordinator.env"
+        mark.parent.mkdir(parents=True)
+        mark.write_text("# on\n")
+        lead = self.session_start(codex)
+        self.assertEqual(lead.returncode, 0)
+        self.assertIn("read-only development lead", lead.stdout)
+        self.assertIn("codex_feature.py run", lead.stdout)
+        env = self.git_env()
+        for args in (["commit", "-q", "--allow-empty", "-m", "x"], ["worktree", "add", "-q", "wt"]):
+            subprocess.run(["git", "-C", self.root, "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                           check=True, env=env)
+        from_worktree = json.dumps({"cwd": f"{self.root}/wt", "transcript_path": rollout})
+        self.assertIn("read-only development lead", self.session_start(from_worktree).stdout)  # the main checkout's switch
+        claude = json.dumps({"cwd": self.root, "transcript_path": str(Path(self.root) / "x/session.jsonl")})
+        self.assertEqual(self.session_start(claude).stdout, "")  # Claude Code gets its role from claude_dev.py
+        for broken in ("", "not json", "[]", json.dumps({"transcript_path": rollout})):
+            proc = self.session_start(broken)
+            self.assertEqual((proc.returncode, proc.stdout), (0, ""), broken)  # a hook never fails the session
+
+    def test_the_plugin_runs_session_start_in_every_session(self):
+        hooks = json.loads((ROOT / "plugins/dark-factory/hooks/hooks.json").read_text())["hooks"]["SessionStart"]
+        groups = [g for g in hooks if any("codex_project.py\" session-start" in h["command"] for h in g["hooks"])]
+        self.assertEqual(len(groups), 1)
+        self.assertNotIn("matcher", groups[0])  # startup, resume and compact: the role must survive a compaction
+
     def test_not_a_repository_is_an_error(self):
         with tempfile.TemporaryDirectory() as d:
             proc = self.run_script("check", cwd=Path(d))

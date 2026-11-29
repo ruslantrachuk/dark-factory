@@ -116,3 +116,29 @@ if [ -z "${dry}" ] && [ "${#copied_files[@]}" -gt 0 ]; then
     | sed "s|^${project}/|  |" || true)"
   printf '%s\n' "${found:-  (none)}"
 fi
+
+# The coordinator module on Codex: the interactive session starts in the read-only profile. Either order of install
+# (coordinator into a project with agent-codex, or agent-codex where the coordinator is on) ends with the lead as the
+# top-level default of the project's .codex/config.toml. That file is in git, so every machine's Codex session gets it.
+codex_config="${project}/.codex/config.toml"
+coordinator_on=""
+[ -f "${main}/.claude/factory/coordinator.env" ] && coordinator_on=1
+[ "${dir}" = "coordinator" ] && [ -n "${dry}" ] && coordinator_on=1  # the dry run did not write the switch
+if [ -n "${coordinator_on}" ] && [ -f "${codex_config}" ] && { [ "${dir}" = "coordinator" ] || [ "${dir}" = "agent-codex" ]; }; then
+  echo
+  if grep -qx 'default_permissions = "dark-factory-lead"' "${codex_config}"; then
+    echo "  Codex: .codex/config.toml already starts in dark-factory-lead"
+  elif ! grep -qx '\[permissions.dark-factory-lead\]' "${codex_config}"; then
+    echo "  ✗ Codex: .codex/config.toml has no [permissions.dark-factory-lead] profile: add it from the agent-codex"
+    echo "    template (the plugin's upgrade notes), then set default_permissions = \"dark-factory-lead\""
+  elif grep -qx 'default_permissions = "dark-factory"' "${codex_config}"; then
+    echo "  SET: .codex/config.toml default_permissions = \"dark-factory-lead\" (the read-only lead)"
+    if [ -z "${dry}" ]; then
+      sed -i.bak 's/^default_permissions = "dark-factory"$/default_permissions = "dark-factory-lead"/' "${codex_config}"
+      rm -f "${codex_config}.bak"
+    fi
+  else
+    echo "  ✗ Codex: no top-level default_permissions = \"dark-factory\" line in .codex/config.toml: set"
+    echo "    default_permissions = \"dark-factory-lead\" by hand"
+  fi
+fi

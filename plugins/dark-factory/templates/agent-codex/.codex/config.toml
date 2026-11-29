@@ -5,7 +5,8 @@ default_permissions = "dark-factory"
 
 # The read-only profile. The detached runner (codex_feature.py) uses it for each independent reviewer and the writer
 # profile below for its builder. With the coordinator module (/dark-factory:add coordinator) it is also the
-# interactive session's default: set default_permissions = "dark-factory-lead" above, and the session delegates writes.
+# interactive session's default: add-module.sh sets default_permissions = "dark-factory-lead" above, and the session
+# delegates writes.
 [permissions.dark-factory-lead]
 extends = ":read-only"
 

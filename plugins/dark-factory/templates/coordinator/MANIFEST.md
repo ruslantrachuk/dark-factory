@@ -35,13 +35,16 @@ it follows the project's instructions only. The light edition has the same `coor
 
 ## Codex
 
-With the module the interactive Codex session starts read-only: in `.codex/config.toml` (module `agent-codex`) set
-the top-level `default_permissions = "dark-factory-lead"`. The session then delegates writes to the detached runner
-(`codex_feature.py run`, which builds in the `dark-factory` profile); native child agents inherit the read-only
-sandbox, so they cannot be its builders. `codex_project.py check` expects the lead profile while the switch file
-exists, and the writer profile otherwise. A custom desktop session, a permission override the user picks or a
-connector with its own filesystem access has its own boundary: confirm the read-only profile there before relying on
-it.
+The mode works the same way in Codex. With the module the interactive Codex session starts read-only: the project's
+`.codex/config.toml` (module `agent-codex`) has the top-level `default_permissions = "dark-factory-lead"`, and
+`add-module.sh` sets it, whichever of the two modules comes second. The file is in git, so every machine's Codex
+session starts read-only. Codex has no role flag; the plugin's SessionStart hook (`codex_project.py session-start`)
+tells the session, at startup and after a compaction, that it is the lead and hands each implementation to the
+detached runner (`codex_feature.py run`, which builds in the `dark-factory` profile and reviews with fresh read-only
+reviewers). Native child agents inherit the read-only sandbox, so they cannot be its builders. `codex_project.py check`
+expects the lead profile while the switch file exists, and the writer profile otherwise. A custom desktop session, a
+permission override the user picks or a connector with its own filesystem access has its own boundary: confirm the
+read-only profile there before relying on it.
 
 ## Setup by /dark-factory:add coordinator
 
@@ -51,8 +54,10 @@ The owner's steps: none, except agreeing to restart the sessions (the ones open 
    2.1.295 or later (2.1.321 for the Remote Control spawner).
 2. `add-module.sh coordinator --dry-run`, then the real run: it writes `.claude/factory/coordinator.env` into the main
    checkout.
-3. With the `agent-codex` module: set `default_permissions = "dark-factory-lead"` in `.codex/config.toml` (a fence
-   file: the permission dialog), keep both profiles, then `codex_project.py setup --project <project>`.
+3. With the `agent-codex` module: the same run sets `default_permissions = "dark-factory-lead"` in
+   `.codex/config.toml` (shown as `SET:`; a config without the lead profile is named, not changed: add the profile
+   from the plugin's upgrade notes first). Commit the change through the work branch, then
+   `codex_project.py setup --project <project>`: it approves the plugin's hooks, the lead's SessionStart one included.
 4. On a provisioned server: `fleet.py provision --dry-run` → show the changed `ExecStart` lines → "yes" →
    `provision`. Restart the development session and the Remote Control unit when the owner can end their sessions:
    a running conversation keeps the settings it started with.
