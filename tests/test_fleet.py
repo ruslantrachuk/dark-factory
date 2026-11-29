@@ -94,11 +94,22 @@ class ParseTest(unittest.TestCase):
 
 
 class CoordinatorLaunchTest(unittest.TestCase):
-    def test_managed_development_and_remote_sessions_use_the_restricted_launcher(self):
+    def test_sessions_use_the_restricted_launcher_only_with_the_coordinator_module(self):
         with tempfile.TemporaryDirectory() as temp:
             proj = fleet.load_projects([("Shop", temp)])[0]
             for render in (fleet.session_unit, fleet.rc_unit):
-                self.assertIn("claude_dev.py", render(proj, "/bin/claude", "/bin/tmux"))
+                self.assertNotIn("claude_dev.py", render(proj, "/bin/claude", "/bin/tmux"))
+            mark = Path(temp) / fleet.COORDINATOR_MARK
+            mark.parent.mkdir(parents=True)
+            mark.write_text("# on\n")
+            for render in (fleet.session_unit, fleet.rc_unit):
+                text = render(proj, "/bin/claude", "/bin/tmux")
+                self.assertIn("claude_dev.py /bin/claude", text)
+            self.assertEqual(proj.launcher("/bin/claude")[1:], [str(fleet.PLUGIN_LINK / "scripts/claude_dev.py"),
+                                                               "/bin/claude"])
+
+    def test_the_module_ships_the_switch_file_fleet_reads(self):
+        self.assertTrue((fleet.PLUGIN / "templates/coordinator" / fleet.COORDINATOR_MARK).is_file())
 
     def test_top_level_source_writes_fail_closed_and_child_hooks_keep_running(self):
         sys.path.insert(0, str(fleet.PLUGIN / "scripts"))
@@ -180,7 +191,7 @@ class UnitsTest(unittest.TestCase):
         self.assertIn('ExecStart="/bin/tmux" -L df-shop -f /dev/null new-session -d -s session', text)
         self.assertNotIn('DF_UNATTENDED', text)  # a person drives it from claude.ai: the guard asks, not denies
         # one double-quoted word for systemd, shell quoting inside it for tmux; only the permission mode carries over
-        self.assertIn("""/bin/claude --name 'Shop server' --remote-control 'Shop server' -w dev-session"""
+        self.assertIn(""""/bin/claude --name 'Shop server' --remote-control 'Shop server' -w dev-session"""
                       """ --permission-mode auto"\n""", text)
         self.assertNotIn("remote-control --", text)
         self.assertIn('ExecStop="/bin/tmux" -L df-shop kill-server', text)
@@ -189,7 +200,7 @@ class UnitsTest(unittest.TestCase):
     def test_rc_unit_spawns_the_owners_sessions_in_worktrees(self):
         text = fleet.rc_unit(self.p, "/bin/claude", "/bin/tmux")
         self.assertIn('ExecStart="/bin/tmux" -L df-shop.rc -f /dev/null new-session -d -s session', text)
-        self.assertIn("""/bin/claude remote-control --name 'Shop server · new sessions' --no-create-session-in-dir"""
+        self.assertIn(""""/bin/claude remote-control --name 'Shop server · new sessions' --no-create-session-in-dir"""
                       """ --permission-mode auto --spawn worktree --capacity 3"\n""", text)
         self.assertIn('ExecStop="/bin/tmux" -L df-shop.rc kill-server', text)
         (self.root / "shop/.claude/factory/session.env").write_text('SESSION_NAME="Shop server"\nRC_NAME="Shop new"\n')
@@ -455,7 +466,7 @@ class UnitsTest(unittest.TestCase):
         self.assertNotIn("ExecStartPost", plain)
         text = fleet.session_unit(self.p, "/bin/claude", "/bin/tmux", Path("/c/channel-shop--dev.json"))
         self.assertIn("env FACTORY_ROLE=shop/dev", text)
-        self.assertIn("claude_dev.py /bin/claude --name", text)
+        self.assertIn("env FACTORY_ROLE=shop/dev /bin/claude --name", text)
         self.assertIn("--mcp-config /c/channel-shop--dev.json --dangerously-load-development-channels server:broker",
                       text)
         self.assertRegex(text, r'ExecStartPost=-".*python[^"]*" ".*/scripts/fleet\.py" confirm-channel df-shop\n')

@@ -26,9 +26,9 @@ Show the owner the `‼` lines first, then the count of the rest. Advisory texts
 
 ## Fix
 
-The lead delegates dependency and lockfile edits, code repairs and tests to a separate builder. Send review to
-a fresh reviewer and pass previously authorized publish, release and notification commands to the operator. If
-the builder is unavailable, report that before editing the project.
+With the coordinator module the fix session is a lead too: it delegates dependency and lockfile edits, code
+repairs and tests to a separate builder, review to a fresh reviewer, and previously authorized publish, release and
+notification commands to the operator. If the builder is unavailable, it reports that before editing the project.
 
 Only the `‼` packages, unless the owner names others. One branch for all of them.
 

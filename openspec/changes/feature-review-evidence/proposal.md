@@ -4,7 +4,7 @@ A phase that takes the small path can reach its builder with only the task list 
 
 ## Acceptance scenarios
 
-- When an interactive or unattended lead receives a coding task or repair, it hands the approved work to a separate builder. When no builder can run, the lead reports the blocker before editing product code or tests. A builder may plan implementation details and code its own assigned slices.
+- When a project has the coordinator module and its lead receives a coding task or repair, the lead hands the approved work to a separate builder. When no builder can run, the lead reports the blocker before editing product code or tests. A builder may plan implementation details and code its own assigned slices. A project without the module keeps a session that edits the project itself.
 
 - When a phase takes the small path or is split into chunks, the builder can read the same approved scenarios and decisions as on the full path. It knows the phase and the scope of the current chunk.
 - When a required critic returns no decision, one retry can recover. If the decision is still missing, the run reports the failure before creating build tasks. A deliberate skip remains distinguishable from approval.

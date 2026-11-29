@@ -7,7 +7,11 @@
 
 **When to use them.** The pipeline is token-expensive: a planner, a critic, one worker per task, integration and
 review lenses are all separate agents. It is for **unattended runs**: a big task you book for the night or leave to run
-while you are away. In an interactive session the lead can discuss the design, prepare the approved source and coordinate delivery. Delegate product code, tests and subsequent code fixes to a separate builder and request an independent review. If no builder can run, report the blocker before making implementation edits.
+while you are away. In an interactive session do not launch it: work in the session itself with the same stage skills
+the pipeline uses — `plan` → `build-tdd` per slice → `integrate` → the `reviewer` role → `wrap` — and the roles
+directly (`size-task`, `feature-sanity-check`, the `tech-lead`, `product-owner` and `reviewer` roles, below).
+Launch the pipeline only when you are leaving it to run alone. With the coordinator module the interactive session
+leads read-only: the same stages go to a separate builder and a fresh reviewer.
 
 | File | Registered as | Role |
 |---|---|---|

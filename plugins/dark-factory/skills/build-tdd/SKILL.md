@@ -14,10 +14,11 @@ description: >
 
 ## Who runs this skill
 
-A direct request to build, including a one-line change or bug fix, goes from the leading conversation to a
-separate builder with the worktree, slice, original requirements and acceptance criteria. The builder carries
-out the steps below. The coordinator can inspect evidence and decide scope. If a writable builder cannot
-start, report the blocker before editing code, tests, generated files or configuration, including through a shell.
+The session that took the task, by default. With the coordinator module (`/dark-factory:add coordinator`) the
+leading conversation does not: a direct request to build, a one-line change or bug fix included, goes to a separate
+builder with the worktree, slice, original requirements and acceptance criteria, and the builder carries out the
+steps below. If a writable builder cannot start, the coordinator reports the blocker before editing code, tests,
+generated files or configuration, including through a shell.
 
 ## Steps
 

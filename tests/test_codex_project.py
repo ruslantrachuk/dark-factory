@@ -86,7 +86,7 @@ class CodexProjectTest(unittest.TestCase):
         self.state = t / "state.json"
         self.write_state({
             "plugins": {"dark-factory@dark-factory": {"enabled": True}},
-            "profile": "dark-factory-lead",
+            "profile": "dark-factory",
             "permissions": {"dark-factory-lead": {"extends": ":read-only"},
                             "dark-factory": {"extends": ":workspace"}},
             "hooks": [{"key": f"{self.root}/.codex/hooks.json:session_start:0:0", "event": "sessionStart",
@@ -132,6 +132,20 @@ class CodexProjectTest(unittest.TestCase):
                 result = self.run_script("check", "--json")
                 self.assertEqual(result.returncode, 1)
                 self.assertFalse(json.loads(result.stdout)["profile"])
+
+    def test_the_coordinator_module_expects_the_read_only_lead_by_default(self):
+        self.assertEqual(self.run_script("setup").returncode, 0)
+        self.assertEqual(json.loads(self.run_script("check", "--json").stdout)["expectedProfile"], "dark-factory")
+        mark = Path(self.root) / ".claude/factory/coordinator.env"
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text("# on\n")
+        result = self.run_script("check", "--json")
+        self.assertEqual(result.returncode, 1)  # the writer is still the default
+        self.assertEqual(json.loads(result.stdout)["expectedProfile"], "dark-factory-lead")
+        state = self.read_state()
+        state["profile"] = "dark-factory-lead"
+        self.write_state(state)
+        self.assertEqual(self.run_script("check", "--json").returncode, 0)
 
     def test_setup_trusts_the_project_and_approves_the_project_and_plugin_hooks(self):
         proc = self.run_script("setup")

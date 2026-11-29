@@ -157,13 +157,6 @@ def plan_claude_md(plan: Plan) -> None:
         return
     text = path.read_text(encoding="utf-8")
     if MARKER in text:
-        delegation = next(line for line in block.splitlines() if "dark-factory:coordinator" in line)
-        if "dark-factory:coordinator" not in text:
-            def append_role() -> None:
-                with path.open("a", encoding="utf-8") as file:
-                    file.write("\n" + delegation + "\n")
-            plan.add("APPEND development role", "CLAUDE.md", append_role)
-            return
         plan.add("SKIP (kit block present)", "CLAUDE.md")
         return
 

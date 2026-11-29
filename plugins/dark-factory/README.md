@@ -65,7 +65,7 @@ not written instructions, keep the agent away from the decisions that belong to 
   guard exact numbers and keeps your existing statusline; dry run first, `--uninstall` restores it.
 - **`/dark-factory:feature`**. Runs the feature pipeline (`workflows/`) with the project's
   `.claude/factory/feature-pipeline.json`, so the settings are not passed by hand. The pipeline is token-expensive and is for
-  unattended runs; in an interactive session the lead delegates code and test changes to a separate builder and requests fresh review. `buildMode`
+  unattended runs; in an interactive session work directly with the skills and roles below. `buildMode`
   (`--mode session|pipeline`) picks how a run is done: `session` (default) — one builder does the whole task by the stage
   skills, then one reviewer; `pipeline` — every stage by its own agents, parallel build waves, for a wide phase of
   independent slices. The run's path (lite or full) is the size the owner approved; an agent sizes it only when none

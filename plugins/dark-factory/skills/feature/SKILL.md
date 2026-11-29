@@ -49,9 +49,8 @@ argument table are in the module's `MANIFEST.md` and the plugin's `workflows/REA
    `path: "full"`. Without either, take the path from the owner-approved `size-task` verdict of this phase (`lite` →
    `dark-factory:feature-lite`, `full` → `path: "full"`); only with no verdict at all is `path` left out, and the run's
    triage agent sizes the work — say so to the human before the launch.
-   The conversation that received the task stays the coordinator in every mode. It supplies the approved
-   requirements and scope to a separate builder, monitors the result and sends it to an independent reviewer.
-   Under Codex there is no Workflow tool. Offer the detached runner or one interactive delegated builder:
+   **Under Codex** there is no Workflow tool. Do not imitate the pipeline with subagents. Offer one of two runs and
+   start it after the human's "yes":
    - **A run left alone.** Start it detached with the same arguments:
      `setsid nohup python3 <plugin>/scripts/codex_feature.py run --stamp … --request … --bd … [--change … --phase …]
      [--tracker …] [--type …] > <scratch>/run.json 2>&1 &`. It runs session mode in its own Codex threads.
@@ -61,12 +60,10 @@ argument table are in the module's `MANIFEST.md` and the plugin's `workflows/REA
        A run started inside the sandbox stops with `error: "cannot run here: …"`.
      - **Resume and status.** Rerunning with the same stamp resumes it. `codex_feature.py status --stamp …` shows
        where it is (workflows/README.md, "On Codex").
-   - **Interactive.** Keep the owner in this conversation. Dispatch a separate writable builder on the work
-     branch with the source, phase, approved slice, settings and acceptance criteria. The builder follows
-     `plan` → `build-tdd` → `integrate`. A fresh read-only reviewer checks the branch. Send any fixes to the
-     builder, then wrap. When native child agents inherit a read-only sandbox, use the runner above and
-     check its status from this conversation. If neither route can start a builder, report the blocker before edits.
-     The coordinator must never run implementation commands, edit tests or code, or apply a review fix itself.
+   - **The task in this session.** `$dark-factory:plan` → `$dark-factory:build-tdd` per slice →
+     `$dark-factory:integrate` → one reviewer pass → `$dark-factory:wrap`, with the same settings from the file.
+     With the coordinator module the session starts read-only and this route is closed to it: its child agents
+     inherit the read-only sandbox, so the run left alone is the builder; check its status from this conversation.
 
    Both stop at a committed branch, as the pipeline does. `--mode pipeline` has no Codex runner; say so.
    `--mode session|pipeline` sets `buildMode` for this run over the file's value and the verdict's (`session`, the

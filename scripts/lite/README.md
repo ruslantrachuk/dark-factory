@@ -8,10 +8,10 @@ runs on its own: every step is text Claude reads, and every command it runs goes
 Install it from the Claude plugin directory, or from this repository's marketplace (`dark-factory-lite` in the
 `ruslantrachuk/dark-factory` marketplace).
 
-For a development conversation start `claude --agent dark-factory-lite:coordinator`. Verify the coordinator
-role in the startup header. It reads and dispatches; its separate builder owns all implementation, including
-one-line changes and review fixes. If the builder is unavailable, stop before edits. In a bare conversation
-these are instructions only. The full edition also supplies a managed launcher and hook.
+To keep the main conversation out of the code, start it as the coordinator: `claude --agent
+dark-factory-lite:coordinator`. It reads and dispatches; a separate builder makes every change, one-line ones and
+review fixes included. In the light edition this is instructions only; the full edition's coordinator module adds a
+launcher whose hook enforces it. A conversation started without `--agent` edits the project itself.
 
 ## What is inside
 

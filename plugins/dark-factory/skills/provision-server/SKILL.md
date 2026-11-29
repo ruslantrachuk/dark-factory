@@ -94,14 +94,13 @@ Starting the On-call session from the main checkout also means its role file is 
    `{"model": "opus"}`; Claude Code 2.1.321 or later); the development session takes the account's default. After a
    change of that file run `provision` again: it restarts the project's remote-control (say so to the owner first: the
    sessions open from claude.ai end), never the development session.
-   The development session, the owner's Remote Control spawner and security-fix sessions use the plugin's
-   `scripts/claude_dev.py` launcher (Claude Code 2.1.295+ directly, 2.1.321+ for Remote Control spawners). It preserves the owner's model and permissions,
-   sets the coordinator role and adds its main-thread tool fence to session settings. After upgrading the plugin,
-   run `fleet.py provision` and arrange a restart of the existing development and RC services when the owner can
-   end their active sessions. Already running conversations keep the settings they started with. For an attended
-   workstation, run `python3 <plugin>/scripts/claude_dev.py claude` from the project. A separately started bare
-   Claude process relies on the project instructions and has no launcher fence. On-call and monitoring have their
-   own launchers.
+   A project with the coordinator module (`.claude/factory/coordinator.env` in its main checkout;
+   `/dark-factory:add coordinator`) starts its development session, the owner's Remote Control spawner and its
+   security-fix sessions through the plugin's `scripts/claude_dev.py` (Claude Code 2.1.295+, 2.1.321+ for the
+   spawner): the owner's model and permissions stay, the session gets the `coordinator` role and a main-thread tool
+   fence. After the switch file appears or goes, run `provision` and restart those units when the owner can end
+   their sessions: a running conversation keeps the settings it started with. Without the module the units start
+   `claude` itself, as before.
 
 4. **Where the owner hears about failures**: ask — the factory session (`FLEET_NOTIFY=session` in
    `~/.config/dark-factory/fleet.env`, no token needed) or a command of their own (`FLEET_NOTIFY_CMD`; mode 0600 if it

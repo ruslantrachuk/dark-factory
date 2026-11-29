@@ -427,9 +427,9 @@ class PluginSkillsTest(unittest.TestCase):
         add = (PLUGIN / "skills/add/SKILL.md").read_text()
         modules = {p.name for p in (PLUGIN / "templates").iterdir() if (p / "MANIFEST.md").is_file()}
         self.assertEqual(modules, {"base", "feedback-desk", "prod-monitor", "release-tag", "observability",
-                                   "code-audit", "feature-pipeline", "factory", "agent-codex"})
+                                   "code-audit", "feature-pipeline", "factory", "agent-codex", "coordinator"})
         for alias in ("base", "on-call", "monitor", "release", "observability", "code-audit", "feature-pipeline", "factory",
-                      "agent-codex"):
+                      "agent-codex", "coordinator"):
             self.assertIn(f"| `{alias}` |", add)
         for module in modules:
             manifest = (PLUGIN / "templates" / module / "MANIFEST.md").read_text()

@@ -87,7 +87,7 @@ class AddModuleTest(unittest.TestCase):
                 self.assertEqual(start["matcher"], "")  # startup, resume and compact alike
                 self.assertIn("scripts/agent/session-start.sh\" codex", start["hooks"][0]["command"])
                 conf = tomllib.loads((Path(d) / ".codex/config.toml").read_text())
-                self.assertEqual(conf["default_permissions"], "dark-factory-lead")
+                self.assertEqual(conf["default_permissions"], "dark-factory")  # the lead only with the coordinator module
                 lead = conf["permissions"]["dark-factory-lead"]
                 self.assertEqual(lead["extends"], ":read-only")
                 self.assertNotIn("write", repr(lead["filesystem"]))
@@ -138,6 +138,19 @@ class AddModuleTest(unittest.TestCase):
         self.assertTrue((main / ".claude/factory/feature-pipeline.json").is_file())
         self.assertFalse((wt / ".claude/factory").exists())
         self.assertIn(f"Server files (.claude/factory/): {main}", proc.stdout)
+
+    def test_coordinator_puts_its_switch_into_the_main_checkout(self):
+        main, wt = self.project / "main", self.project / "main/.claude/worktrees/dev"
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@t"}
+        subprocess.run(["git", "init", "-q", str(main)], check=True)
+        subprocess.run(["git", "-C", str(main), "commit", "-q", "--allow-empty", "-m", "one"], check=True, env=env)
+        subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", str(wt)], check=True)
+        proc = add(wt, "coordinator")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue((main / ".claude/factory/coordinator.env").is_file())
+        self.assertFalse((wt / ".claude/factory").exists())
+        self.assertFalse((main / "MANIFEST.md").exists())
 
     def test_project_without_a_value_is_refused(self):
         for args in (["release", "--project"], ["release", "--project", ""]):

@@ -30,7 +30,8 @@ import threading
 from pathlib import Path
 
 PLUGIN_ID = "dark-factory@dark-factory"
-LEAD_PROFILE = "dark-factory-lead"
+LEAD_PROFILE = "dark-factory-lead"  # read-only: the runner's reviewers, and the lead with the coordinator module
+COORDINATOR_MARK = ".claude/factory/coordinator.env"  # fleet.COORDINATOR_MARK
 PROFILE = "dark-factory"  # the permission profile the module's .codex/config.toml defines
 APPROVE = ("untrusted", "modified")  # hooks/list trustStatus values that need the owner's approval
 TIMEOUT = 60
@@ -140,10 +141,18 @@ def read_config(server: AppServer, root: Path) -> dict:
     return server.call("config/read", {"cwd": str(root)}).get("config") or {}
 
 
-def role_profiles_active(config: dict) -> bool:
+def default_profile(root: Path) -> str:
+    """The profile an interactive Codex session should start with: the read-only lead with the coordinator module
+    (its marker in the main checkout, as fleet.py reads it), else the writer, so the session edits itself."""
+    return LEAD_PROFILE if (root / COORDINATOR_MARK).is_file() else PROFILE
+
+
+def role_profiles_active(config: dict, expected: str = PROFILE) -> bool:
+    """The expected default profile is in force, and both profiles are defined: the detached runner's review turns
+    use the read-only lead whichever profile the interactive session starts with."""
     profiles = config.get("permissions") or {}
     lead, builder = profiles.get(LEAD_PROFILE) or {}, profiles.get(PROFILE) or {}
-    if (config.get("default_permissions") != LEAD_PROFILE or lead.get("extends") != ":read-only" or
+    if (config.get("default_permissions") != expected or lead.get("extends") != ":read-only" or
             builder.get("extends") != ":workspace"):
         return False
 
@@ -163,7 +172,8 @@ def report(server: AppServer, root: Path) -> dict:
         "project": str(root),
         "trusted": trust_level(config, root) == "trusted",
         "plugin": plugin_state(config),
-        "profile": role_profiles_active(config),
+        "profile": role_profiles_active(config, default_profile(root)),
+        "expectedProfile": default_profile(root),
         "module": module,
         "hooks": [{"key": h.get("key"), "event": h.get("eventName"), "status": h.get("trustStatus")} for h in found],
         "warnings": warnings,
@@ -212,8 +222,10 @@ def print_report(r: dict, approved: list[str] | None = None) -> None:
     print(f"  {mark(r['trusted'])} trusted" + ("" if r["trusted"] else " — codex_project.py setup"))
     print(f"  {mark(r['module'])} module agent-codex (.codex/hooks.json)" +
           ("" if r["module"] else " — /dark-factory:add agent-codex"))
-    print(f"  {mark(r['profile'])} permission profile {LEAD_PROFILE}" +
-          ("" if r["profile"] else " — not in force (update the agent-codex module profiles and trust the project)"))
+    expected = r.get("expectedProfile", PROFILE)
+    fix = (f" — not in force: .codex/config.toml needs both profiles and default_permissions = \"{expected}\""
+           f"{' (the coordinator module is on)' if expected == LEAD_PROFILE else ''}; then trust the project")
+    print(f"  {mark(r['profile'])} permission profile {expected}" + ("" if r["profile"] else fix))
     plugin_fix = {"missing": f" — the owner: codex plugin marketplace add <canon> && codex plugin add {PLUGIN_ID}",
                   "disabled": f" — enable it: [plugins.\"{PLUGIN_ID}\"] enabled = true"}
     print(f"  {mark(r['plugin'] == 'installed')} plugin {PLUGIN_ID}: {r['plugin']}{plugin_fix.get(r['plugin'], '')}")

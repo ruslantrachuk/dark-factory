@@ -1,10 +1,11 @@
 # Codex project layer of the dark-factory canon (module agent-codex). Codex reads it only in a trusted project:
 # the plugin's scripts/codex_project.py setup trusts the project and approves its hooks.
 # Top-level keys stay above every table: TOML puts a key written after a table header into that table.
-default_permissions = "dark-factory-lead"
+default_permissions = "dark-factory"
 
-# Interactive development sessions read the repository and delegate writes. The detached runner
-# selects the writer profile below for its builder and this profile for each independent reviewer.
+# The read-only profile. The detached runner (codex_feature.py) uses it for each independent reviewer and the writer
+# profile below for its builder. With the coordinator module (/dark-factory:add coordinator) it is also the
+# interactive session's default: set default_permissions = "dark-factory-lead" above, and the session delegates writes.
 [permissions.dark-factory-lead]
 extends = ":read-only"
 
