@@ -151,6 +151,13 @@ class AddModuleTest(unittest.TestCase):
         self.assertTrue((main / ".claude/factory/coordinator.env").is_file())
         self.assertFalse((wt / ".claude/factory").exists())
         self.assertFalse((main / "MANIFEST.md").exists())
+        self.assertIn("SKIP (exists)", add(wt, "coordinator").stdout)  # a second run keeps the file
+
+    def test_coordinator_dry_run_writes_nothing(self):
+        proc = add(self.project, "coordinator", "--dry-run")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("coordinator.env", proc.stdout)
+        self.assertFalse((self.project / ".claude").exists())
 
     def test_project_without_a_value_is_refused(self):
         for args in (["release", "--project"], ["release", "--project", ""]):

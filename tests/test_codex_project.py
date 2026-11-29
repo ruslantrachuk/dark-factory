@@ -142,10 +142,26 @@ class CodexProjectTest(unittest.TestCase):
         result = self.run_script("check", "--json")
         self.assertEqual(result.returncode, 1)  # the writer is still the default
         self.assertEqual(json.loads(result.stdout)["expectedProfile"], "dark-factory-lead")
+        text = self.run_script("check").stdout
+        self.assertIn("✗ permission profile dark-factory-lead", text)
+        self.assertIn('default_permissions = "dark-factory-lead" (the coordinator module is on)', text)
         state = self.read_state()
         state["profile"] = "dark-factory-lead"
         self.write_state(state)
         self.assertEqual(self.run_script("check", "--json").returncode, 0)
+        self.assertIn("✓ permission profile dark-factory-lead", self.run_script("check").stdout)
+
+    def test_without_the_module_the_writer_is_the_default_and_the_lead_must_still_exist(self):
+        self.assertEqual(self.run_script("setup").returncode, 0)
+        self.assertIn("✓ permission profile dark-factory\n", self.run_script("check").stdout)
+        state = self.read_state()
+        state["profile"] = "dark-factory-lead"  # a read-only session without the module could not build
+        self.write_state(state)
+        self.assertEqual(self.run_script("check").returncode, 1)
+        state["profile"] = "dark-factory"
+        del state["permissions"]["dark-factory-lead"]  # the runner's reviewers need it
+        self.write_state(state)
+        self.assertEqual(self.run_script("check").returncode, 1)
 
     def test_setup_trusts_the_project_and_approves_the_project_and_plugin_hooks(self):
         proc = self.run_script("setup")
