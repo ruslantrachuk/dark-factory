@@ -178,6 +178,8 @@ DEFAULT_SPAWN = "worktree"
 DEFAULT_CAPACITY = "3"
 # --settings may name only a file in here (relative to the project); see settings_path
 SETTINGS_DIR = ".claude/factory"
+# The coordinator module (/dark-factory:add coordinator) is on when this file is in the project's main checkout
+COORDINATOR_MARK = f"{SETTINGS_DIR}/coordinator.env"
 # The first line of a remote-control unit: the hash of its --settings file, so provision sees the file changed
 SETTINGS_MARK = "# settings sha256: "
 
@@ -297,6 +299,18 @@ class Project:
         # session's server: a window of theirs would keep that server — the unit's main process — alive after the
         # development session exits, and systemd would never restart it.
         return f"{self.sock}.jobs"
+
+    @property
+    def coordinator(self) -> bool:
+        """The coordinator module is installed: the project's Claude sessions start through claude_dev.py."""
+        return (self.path / COORDINATOR_MARK).is_file()
+
+    def launcher(self, claude: str) -> list[str]:
+        """How a Claude session of this project starts: claude itself, or, with the coordinator module, through the
+        launcher that makes the main conversation a lead which delegates every edit to a separate builder."""
+        if not self.coordinator:
+            return [claude]
+        return [sys.executable, str(PLUGIN_LINK / "scripts/claude_dev.py"), claude]
 
     @property
     def desk(self) -> Path:
@@ -456,7 +470,8 @@ def session_unit(p: Project, claude: str, tmux: str, channel: Path | None = None
         chan = ["--mcp-config", str(channel), "--dangerously-load-development-channels", "server:broker"]
         post = (f"ExecStartPost=-{systemd_quote(sys.executable)} {systemd_quote(str(PLUGIN_LINK / 'scripts/fleet.py'))} "
                 f"confirm-channel {p.sock}\n")
-    cmd = shlex.join([*pre, claude, "--name", name, "--remote-control", name, "-w", DEV_WORKTREE, *p.dev_args, *chan])
+    cmd = shlex.join([*pre, *p.launcher(claude), "--name", name, "--remote-control", name, "-w", DEV_WORKTREE,
+                      *p.dev_args, *chan])
     return tmux_unit(p, tmux, p.sock, cmd, "development session", post)
 
 
@@ -464,8 +479,8 @@ def rc_unit(p: Project, claude: str, tmux: str) -> str:
     # The owner's own sessions, opened from claude.ai: each in its own git worktree. No session pre-created in the
     # main checkout — that one is the development session.
     args = p.session_args
-    cmd = shlex.join([claude, "remote-control", "--name", check_session_name(p.rc_name), "--no-create-session-in-dir",
-                      *args])
+    cmd = shlex.join([*p.launcher(claude), "remote-control", "--name", check_session_name(p.rc_name),
+                      "--no-create-session-in-dir", *args])
     unit = tmux_unit(p, tmux, p.rc_sock, cmd, "new sessions from claude.ai")
     if "--settings" not in args:
         return unit
@@ -1148,12 +1163,25 @@ def check_desk(p: Project) -> tuple[bool, str] | None:
     return True, last(out)
 
 
-def check_monitor(p: Project, now: float) -> tuple[bool, str] | None:
+def monitor_detail(p: Project, now: float) -> dict | None:
+    """The prod monitor in parts, from one `prod-monitor.sh status`. `running` — the watchdog itself (code, venv,
+    cron, a fresh log entry); `channel` — its events reach the On-call session (the On-call is up and loads the
+    channel; when not, warnings go straight to the group and nobody in the session sees them — alerts and support
+    drafts alike); `problems` — every failed line; `own` — the failed lines of the project's own checks
+    (`status.d/<name>.sh`, printed last under `project check <name>:`) as "<name>: <text>"; `last_delivery` — where
+    the last event went (channel / direct / dropped / failed) and when."""
     if not p.monitor.is_file():
         return None
     code, out = sh([str(p.monitor), "status"], cwd=p.path)
-    failed = [ln.strip() for ln in out.splitlines() if "✗" in ln]
-    stamps = re.findall(r"^\s*(\d{4}-\d\d-\d\dT\S+)", out, re.M)
+    core, _, checks = out.partition("\n  project check ")
+    failed = [ln.strip().lstrip("✗").strip() for ln in core.splitlines() if "✗" in ln]
+    own, name = [], None
+    for ln in ("  project check " + checks).splitlines() if checks else []:
+        if m := re.match(r"^  project check (\S+):$", ln):
+            name = m.group(1)
+        elif "✗" in ln and name:
+            own.append(f"{name}: {ln.strip().lstrip('✗').strip()}")
+    stamps = re.findall(r"^\s*(\d{4}-\d\d-\d\dT\S+)", core, re.M)
     if stamps:
         try:
             age = now - datetime.fromisoformat(stamps[-1]).timestamp()
@@ -1161,7 +1189,23 @@ def check_monitor(p: Project, now: float) -> tuple[bool, str] | None:
             age = 0
         if age > WATCHDOG_STALE:
             failed.append(f"watchdog silent for {int(age // 60)} min")
-    return (code == 0 and not failed), ("; ".join(failed) if failed else "watchdog and channel fine")
+    if code != 0 and not failed and not own:
+        failed.append(f"status exited {code}: {last(out)}")
+    # The watchdog's lines start with it, its code or venv (or name a missing log); the channel's name the channel or
+    # the On-call. Anything else (the token, a line a forked script added) is a problem of neither part.
+    watchdog = [f for f in failed
+                if f.startswith(("watchdog", "code in", "venv", "status exited")) or "watchdog.log yet" in f]
+    channel = [f for f in failed if f not in watchdog and ("channel" in f or "On-call" in f)]
+    problems = failed + own
+    m = re.search(r"^\s*last delivery: (\w+) at (\S+)", core, re.M)
+    return {"ok": not problems, "summary": "; ".join(problems) if problems else "watchdog and channel fine",
+            "running": not watchdog, "channel": not channel, "problems": problems, "own": own,
+            "last_delivery": {"to": m.group(1), "at": m.group(2)} if m else None}
+
+
+def check_monitor(p: Project, now: float) -> tuple[bool, str] | None:
+    d = monitor_detail(p, now)
+    return None if d is None else (d["ok"], d["summary"])
 
 
 def check_queue(p: Project) -> tuple[bool, str] | None:

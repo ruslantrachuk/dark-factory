@@ -62,6 +62,8 @@ argument table are in the module's `MANIFEST.md` and the plugin's `workflows/REA
        where it is (workflows/README.md, "On Codex").
    - **The task in this session.** `$dark-factory:plan` → `$dark-factory:build-tdd` per slice →
      `$dark-factory:integrate` → one reviewer pass → `$dark-factory:wrap`, with the same settings from the file.
+     With the coordinator module the session starts read-only and this route is closed to it: its child agents
+     inherit the read-only sandbox, so the run left alone is the builder; check its status from this conversation.
 
    Both stop at a committed branch, as the pipeline does. `--mode pipeline` has no Codex runner; say so.
    `--mode session|pipeline` sets `buildMode` for this run over the file's value and the verdict's (`session`, the

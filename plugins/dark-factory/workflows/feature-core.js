@@ -161,10 +161,42 @@ const STEP_SCHEMA = {
   required: ['ok', 'summary'],
   properties: { ok: { type: 'boolean' }, summary: { type: 'string' }, details: { type: 'string' } },
 }
+function validRevision(value) {
+  return typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value)
+}
+
+function hasCoverage(review) {
+  return validRevision(review?.reviewedRevision) &&
+    Array.isArray(review?.coverage) && review.coverage.length > 0 && review.coverage.every(row =>
+    typeof row?.scenario === 'string' && row.scenario.trim() && typeof row.evidence === 'string' && row.evidence.trim())
+}
+
+// A positive Fix acknowledgement covers the work done by the builder. Only the read-only
+// reviewer can retire a critical finding, with one unambiguous evidence-bearing check per id.
+async function verifyCritical(critical, tree, source, reviewer) {
+  const checksSchema = { type: 'array', items: { type: 'object', required: ['id', 'resolved', 'evidence'],
+    properties: { id: { type: 'integer' }, resolved: { type: 'boolean' }, evidence: { type: 'string' } } } }
+  const numbered = critical.map((finding, i) => ({ id: i + 1, finding }))
+  const answer = await spawn(
+    `Read the current committed revision in ${tree}. Source: ${source}. Return reviewedRevision from git rev-parse HEAD in this tree. Verify each original critical finding against the code and tests. Return its id, whether resolved, and concrete file/test evidence. An unsupported dismissal or a decision pending from the owner is unresolved. Findings: ${JSON.stringify(numbered)}`,
+    { ...reviewer, label: 'verify', phase: 'Review', schema: { type: 'object', required: ['checks', 'reviewedRevision'], properties: { checks: checksSchema, reviewedRevision: { type: 'string' } } } },
+  )
+  const revision = validRevision(answer?.reviewedRevision) ? answer.reviewedRevision : null
+  const checks = revision && Array.isArray(answer?.checks) ? answer.checks : []
+  return numbered.map(({ id, finding }) => {
+    const matching = checks.filter(c => c?.id === id)
+    const check = matching.length === 1 && typeof matching[0].evidence === 'string' && matching[0].evidence.trim() ? matching[0] : null
+    return { id, finding, reviewedRevision: revision, resolved: check?.resolved === true, evidence: check?.evidence || 'No unique verification with evidence' }
+  })
+}
+
 const FINDING_SCHEMA = {
   type: 'object',
   required: ['dimension', 'findings'],
   properties: {
+    reviewedRevision: { type: 'string' },
+    coverage: { type: 'array', items: { type: 'object', required: ['scenario', 'evidence'],
+      properties: { scenario: { type: 'string' }, evidence: { type: 'string' } } } },
     dimension: { type: 'string' },
     findings: {
       type: 'array',
@@ -199,7 +231,7 @@ const STANDARDS =
     ? ` Alembic migrations (${S}alembic/versions/) are allowed`+' per the spec: a revision following neighbouring files, up/down are mandatory.'
     : ' CREATING Alembic migrations is FORBIDDEN in this run: if the task needs one — return status:"failed" with an explanation.')
 const CONTEXT = [
-  CHANGE_DIR ? `OpenSpec change of the run: ${CHANGE_DIR} (proposal.md — with the WHEN/THEN acceptance scenarios, design.md when present — decisions and transition tree, tasks.md).` : '',
+  CHANGE_DIR ? `OpenSpec change of the run: ${CHANGE_DIR} (proposal.md — with the WHEN/THEN acceptance scenarios, design.md when present — decisions and transition tree, tasks.md${a.phase != null ? ', only phase ' + a.phase : ''}).` : '',
   SPEC_PATH ? `Spec of the run: ${SPEC_PATH} (absolute path).` : '',
 ]
   .filter(Boolean)
@@ -477,13 +509,13 @@ if (!REVIEW_ONLY) {
         break
       }
       const integ = await spawn(integratePrompt(ok), { label: `integrate#${round}`, phase: 'Build', schema: STEP_SCHEMA, ...BUILDER })
-      implemented.push(...ok)
-      for (const d of ok) done.add(d.bdId)
       if (!integ || !integ.ok) {
         log(`Build round ${round}: integration not green — stop: ${integ && integ.summary}`)
         problems.push(`integration of round ${round} not green`)
         break
       }
+      implemented.push(...ok)
+      for (const d of ok) done.add(d.bdId)
     }
     const notDone = all.filter((t) => !done.has(t.id)).map((t) => t.id)
     if (notDone.length) {
@@ -515,7 +547,9 @@ if (REVIEW_NEED > agentsLeft()) {
   problems.push('agent limit reached')
   return { error: problems.join('; '), implemented, assumptions: implemented.flatMap((d) => d.assumptions || []), reviews: [], applied: null, blockersRemaining: [], agentsUsed, maxAgents: MAX_AGENTS }
 }
+const coveragePrompt = `Source: ${CONTEXT || (PARENT ? 'bd task ' + PARENT + ' in ' + ROOT : 'the scoped bd tasks in ' + ROOT)}. Read the original requirements independently of the plan. Report reviewedRevision from git rev-parse HEAD in the reviewed tree. For each in-scope scenario return one coverage entry naming its implementation and test, or the precise manual check or gap. Report a confirmed missing behavior as a finding.`
 let reviews
+let missing = []
 if (SMALL_DIFF) {
   log(`Review: small diff (${implemented.length} tasks) → one combined reviewer (${REVIEW_DIMS.length} dimensions)`)
   const combinedPrompt =
@@ -524,14 +558,15 @@ if (SMALL_DIFF) {
     '):\n' +
     REVIEW_DIMS.map((d, i) => `${i + 1}) [${d.key}] ${d.prompt}`).join('\n') +
     '\nA finding is a proposal; severity follows the proven consequence, scale and finding format per docs/review-contract.md.'
-  const one = await spawn(combinedPrompt, { label: 'review:combined', phase: 'Review', schema: FINDING_SCHEMA, ...REVIEWER })
-  reviews = [one].filter(Boolean)
+  const one = await spawn(combinedPrompt + "\n" + coveragePrompt, { label: 'review:combined', phase: 'Review', schema: FINDING_SCHEMA, ...REVIEWER })
+  reviews = one && Array.isArray(one.findings) && hasCoverage(one) ? [one] : []
+  if (!reviews.length) missing.push('combined')
 } else {
   log('Review: fan-out (test pyramid / invariants / simplify)')
   reviews = (
     await parallel(
-      REVIEW_DIMS.map((d) => () =>
-        spawn(`Read-only review (tree ${APP}, change nothing), dimension [${d.key}]. ${d.prompt} Severity honestly per docs/review-contract.md. Return {dimension:"${d.key}", findings}.`, {
+      REVIEW_DIMS.map((d, i) => () =>
+        spawn(`Read-only review (tree ${APP}, change nothing), dimension [${d.key}]. ${d.prompt} ${i === 0 ? coveragePrompt : ''} Severity honestly per docs/review-contract.md. Return {dimension:"${d.key}", findings${i === 0 ? ', coverage, reviewedRevision' : ''}}.`, {
           label: `review:${d.key}`,
           phase: 'Review',
           schema: FINDING_SCHEMA,
@@ -539,7 +574,9 @@ if (SMALL_DIFF) {
         }),
       ),
     )
-  ).filter(Boolean)
+  )
+  missing = REVIEW_DIMS.filter((d, i) => !Array.isArray(reviews[i]?.findings) || (i === 0 && !hasCoverage(reviews[i]))).map(d => d.key)
+  reviews = reviews.filter(r => Array.isArray(r?.findings))
 }
 
 // === 3. Fix: apply critical/major (or reject deliberately), gates, commit ===
@@ -561,15 +598,23 @@ if (fixable.length) {
   )
 }
 
-// A critical finding stays a blocker only while no Fix has applied it (a rejected one is named in applied.details)
-const blockersRemaining = applied && applied.ok ? [] : reviews.flatMap((r) => (r.findings || []).filter((f) => f.severity === 'critical'))
+const critical = reviews.flatMap(r => r.findings.filter(f => f.severity === 'critical'))
+let blockerChecks = []
+if (critical.length && applied?.ok) {
+  if (budgetSpent()) problems.push('budget exhausted')
+  else blockerChecks = await verifyCritical(critical, APP, CONTEXT || 'the scoped bd tasks', REVIEWER)
+}
+const blockersRemaining = critical.filter((f, i) => !blockerChecks[i]?.resolved)
+const evidenceReview = reviews.find(hasCoverage)
+const coverage = evidenceReview?.coverage || []
+const reviewedRevision = evidenceReview?.reviewedRevision
 const reviewMinor = reviews.flatMap((r) => (r.findings || []).filter((f) => f.severity === 'minor').map((f) => f.summary))
 const assumptions = implemented.flatMap((d) => d.assumptions || [])
 if (gatesRed && !(applied && applied.ok)) problems.push('final gates red')
-if (reviews.length === 0) problems.push('review did not run')
-if (applied && !applied.ok) problems.push('review fixes not applied')
+if (!REVIEW_DIMS.length || missing.length) problems.push('review did not run: ' + (missing.join(', ') || 'no applicable lenses'))
+if (fixable.length && !applied?.ok) problems.push('review fixes not applied')
 if (blockersRemaining.length) problems.push(`${blockersRemaining.length} critical review blocker(s) remain`)
 log(`Done: ${implemented.length} tasks implemented, ${reviews.length} reviews, ${blockersRemaining.length} blockers remaining${problems.length ? ' — ' + problems.join('; ') : ''}`)
 
 if (capHit) problems.push('agent limit reached')
-return { error: problems.length ? [...new Set(problems)].join('; ') : null, implemented, assumptions, reviews, applied, blockersRemaining, reviewMinor, agentsUsed, maxAgents: MAX_AGENTS }
+return { error: problems.length ? [...new Set(problems)].join('; ') : null, implemented, assumptions, reviews, applied, blockersRemaining, blockerChecks, coverage, reviewedRevision, reviewMinor, agentsUsed, maxAgents: MAX_AGENTS }

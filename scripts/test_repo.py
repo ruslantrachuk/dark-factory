@@ -97,6 +97,15 @@ class PluginWiringTest(unittest.TestCase):
             self.assertIn(event, hooks)
 
 
+    def test_guard_hook_fails_closed(self):
+        """A guard hook that cannot start or times out must block the call, not let it through: Claude Code
+        and Codex let an action go ahead when a hook fails unless the hook says onFailure: block."""
+        hooks = json.loads((PLUGIN / "hooks/hooks.json").read_text())["hooks"]
+        guards = [h for g in hooks["PreToolUse"] for h in g["hooks"] if "scripts/guard.py" in h["command"]]
+        self.assertEqual(len(guards), 1)
+        self.assertEqual(guards[0].get("onFailure"), "block")
+        self.assertNotIn("async", guards[0])
+
 class PluginWorkflowsTest(unittest.TestCase):
     """The plugin registers workflows/*.js as dark-factory:<meta.name>; meta must be a plain literal."""
 
@@ -340,6 +349,16 @@ class PluginSkillsTest(unittest.TestCase):
             found += [f"{path}: {m.group(0)}" for m in bare.finditer(text)]
         self.assertEqual(found, [], "pin the package: uvx <pkg>@<version>, pipx run <pkg>==<version>")
 
+    def test_release_notes_find_a_merge_whatever_its_subject_says_after_the_number(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import release_notes
+        subjects = ["Merge pull request #156 from o/feat/join-announce",
+                    "Merge pull request #161: verify review evidence",  # the subject edited at merge time
+                    "Merge pull request #16",
+                    "Merge branch 'main' into feat/x", "Merge pull request #abc"]
+        found = [int(m.group(1)) for s in subjects if (m := release_notes.MERGE.match(s))]
+        self.assertEqual(found, [156, 161, 16])
+
     def test_release_notes_collect_the_upgrade_sections(self):
         sys.path.insert(0, str(ROOT / "scripts"))
         import release_notes
@@ -418,9 +437,9 @@ class PluginSkillsTest(unittest.TestCase):
         add = (PLUGIN / "skills/add/SKILL.md").read_text()
         modules = {p.name for p in (PLUGIN / "templates").iterdir() if (p / "MANIFEST.md").is_file()}
         self.assertEqual(modules, {"base", "feedback-desk", "prod-monitor", "release-tag", "observability",
-                                   "code-audit", "feature-pipeline", "factory", "agent-codex"})
+                                   "code-audit", "feature-pipeline", "factory", "agent-codex", "coordinator"})
         for alias in ("base", "on-call", "monitor", "release", "observability", "code-audit", "feature-pipeline", "factory",
-                      "agent-codex"):
+                      "agent-codex", "coordinator"):
             self.assertIn(f"| `{alias}` |", add)
         for module in modules:
             manifest = (PLUGIN / "templates" / module / "MANIFEST.md").read_text()

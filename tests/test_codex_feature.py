@@ -24,10 +24,11 @@ out = args[args.index("-o") + 1]
 prompt = args[-1]
 resume = args[1] == "resume"
 stage = ("regate" if "full gate after you" in prompt else "fix" if "Apply the review fixes" in prompt
+         else "verify" if "Verify critical findings" in prompt
          else "review" if "Read-only review" in prompt else "build")
 thread = args[-2] if resume else str(uuid.uuid4())
 with open(os.path.join(d, "calls.jsonl"), "a") as f:
-    f.write(json.dumps({"stage": stage, "resume": resume, "thread": thread, "args": args[:-1]}) + "\n")
+    f.write(json.dumps({"stage": stage, "resume": resume, "thread": thread, "args": args[:-1], "prompt": prompt}) + "\n")
 if not resume:
     print(json.dumps({"type": "thread.started", "thread_id": thread}), flush=True)
 fail = os.path.join(d, "fail-" + stage)
@@ -39,7 +40,8 @@ default = {"build": {"ok": True, "summary": "built", "details": "", "appDir": ""
                      "slices": ["1.1 x"], "assumptions": ["a"]},
            "regate": {"ok": True, "summary": "fixed", "details": "", "appDir": "", "prBody": "## Done\n- regated",
                       "slices": [], "assumptions": []},
-           "review": {"findings": []},
+           "review": {"findings": [], "coverage": [{"scenario": "add x", "evidence": "a.py and test_a.py"}]},
+           "verify": {"checks": []},
            "fix": {"ok": True, "summary": "fixed", "details": "", "prBody": "## Done\n- fixed"}}[stage]
 custom = os.path.join(d, stage + ".json")
 answer = json.load(open(custom)) if os.path.exists(custom) else default
@@ -123,7 +125,8 @@ class CodexFeatureTest(unittest.TestCase):
         self.assertTrue(res["appDir"].endswith(".claude/worktrees/fab-add-x"))
         self.assertEqual([c["stage"] for c in self.calls()], ["build", "review"])
         review = self.calls()[1]
-        self.assertIn('sandbox_mode="read-only"', review["args"])
+        self.assertIn('default_permissions="dark-factory-lead"', review["args"])
+        self.assertIn('default_permissions="dark-factory"', self.calls()[0]["args"])
         self.assertEqual(res["turns"], 2)
         self.assertIn("built", res["prBody"])
 
@@ -145,7 +148,7 @@ class CodexFeatureTest(unittest.TestCase):
         self.assertEqual([c["stage"] for c in self.calls()], ["build", "regate", "regate"])
 
     def test_major_finding_is_fixed_in_the_builder_thread(self):
-        (self.fake / "review.json").write_text(json.dumps({"findings": [
+        (self.fake / "review.json").write_text(json.dumps({"coverage": [{"scenario": "add x", "evidence": "test_a.py"}], "findings": [
             {"file": "a.py", "line": 1, "summary": "bug", "severity": "major", "fix": ""},
             {"file": "b.py", "line": 0, "summary": "style", "severity": "minor", "fix": ""}]}))
         res = self.run_cf()
@@ -156,12 +159,113 @@ class CodexFeatureTest(unittest.TestCase):
         self.assertIn("fixed", res["prBody"])
 
     def test_critical_finding_not_fixed_is_a_blocker(self):
-        (self.fake / "review.json").write_text(json.dumps({"findings": [
+        (self.fake / "review.json").write_text(json.dumps({"coverage": [{"scenario": "add x", "evidence": "test_a.py"}], "findings": [
             {"file": "a.py", "line": 1, "summary": "hole", "severity": "critical", "fix": ""}]}))
         (self.fake / "fix.json").write_text(json.dumps({"ok": False, "summary": "no", "details": "", "prBody": ""}))
         res = self.run_cf()
         self.assertIn("review fixes not applied", res["error"])
         self.assertIn("1 critical review blocker(s) remain", res["error"])
+
+    def test_review_receives_source_for_each_entry_point_and_reports_coverage(self):
+        (self.repo / ".claude/worktrees/fab-add-x-p2").mkdir()
+        for stamp, args, source in [
+            ("change", ["--change", "openspec/changes/x", "--phase", "2"],
+             ["openspec/changes/x", "proposal.md", "design.md", "tasks.md", "phase 2"]),
+            ("spec", ["--spec", "/specs/x.md"], ["/specs/x.md"]),
+            ("bug", [], ["bd -C", "show p-1"]),
+        ]:
+            with self.subTest(stamp=stamp):
+                result = self.run_cf(*args, stamp=stamp)
+                self.assertIsNone(result["error"])
+                prompt = self.calls()[-1]["prompt"]
+                for required in source:
+                    self.assertIn(required, prompt)
+                self.assertEqual(result["coverage"][0]["scenario"], "add x")
+                self.assertIn("a.py and test_a.py", result["prBody"])
+
+    def critical_review(self):
+        findings = [{"file": "a.py", "line": i, "summary": f"bug {i}", "severity": "critical", "fix": ""}
+                    for i in (1, 2)]
+        (self.fake / "review.json").write_text(json.dumps({
+            "findings": findings, "coverage": [{"scenario": "add x", "evidence": "test_a.py"}]}))
+
+    def test_independent_check_closes_only_critical_findings_with_evidence(self):
+        self.critical_review()
+        checks = [{"id": 1, "resolved": True, "evidence": "a.py:1 now handles retries"},
+                  {"id": 2, "resolved": False, "evidence": "a.py:2 still drops the result"}]
+        (self.fake / "verify.json").write_text(json.dumps({"checks": checks}))
+        result = self.run_cf()
+        self.assertEqual([c["stage"] for c in self.calls()], ["build", "review", "fix", "verify"])
+        verify = self.calls()[-1]
+        self.assertFalse(verify["resume"])
+        self.assertIn('default_permissions="dark-factory-lead"', verify["args"])
+        self.assertIn(subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(), verify["prompt"])
+        self.assertEqual(result["blockerChecks"], checks)
+        self.assertEqual([f["summary"] for f in result["blockers"]], ["bug 2"])
+        self.assertIn("1 critical review blocker", result["error"])
+        self.assertIn("a.py:2 still drops the result", result["prBody"])
+
+    def test_ambiguous_or_absent_proof_keeps_the_finding_open(self):
+        self.critical_review()
+        checks = [{"id": 1, "resolved": True, "evidence": "test_a.py"},
+                  {"id": 1, "resolved": True, "evidence": "same check twice"},
+                  {"id": 2, "resolved": True, "evidence": "  "}]
+        (self.fake / "verify.json").write_text(json.dumps({"checks": checks}))
+        result = self.run_cf()
+        self.assertEqual(len(result["blockers"]), 2)
+        self.assertIn("2 critical review blocker", result["error"])
+        checks = [{"id": i, "resolved": True, "evidence": f"test_a.py:{i}"} for i in (1, 2)]
+        (self.fake / "verify.json").write_text(json.dumps({"checks": checks}))
+        self.assertIsNone(self.run_cf()["error"])
+        self.assertEqual(self.calls()[-1]["stage"], "verify")
+        self.assertTrue(self.calls()[-1]["resume"])
+
+    def test_verification_resumes_after_turn_limit_with_blockers_preserved(self):
+        self.critical_review()
+        with mock.patch.object(cf, "MAX_TURNS", 3):
+            result = self.run_cf()
+        self.assertEqual(result["error"], "agent limit reached")
+        self.assertEqual(len(result["blockers"]), 2)
+        checks = [{"id": i, "resolved": True, "evidence": f"test_a.py:{i}"} for i in (1, 2)]
+        (self.fake / "verify.json").write_text(json.dumps({"checks": checks}))
+        self.assertIsNone(self.run_cf()["error"])
+        self.assertEqual([c["stage"] for c in self.calls()], ["build", "review", "fix", "verify"])
+
+    def test_resuming_a_pre_coverage_run_rechecks_the_branch_and_uses_the_new_findings(self):
+        self.run_cf()
+        saved = cf.Run("s1")
+        saved.stage("review")["result"].pop("coverage")  # a persisted review from the old protocol
+        saved.stage("fix")["result"] = {"ok": True, "summary": "old fix", "details": "", "prBody": "old"}
+        saved.stage("gate-fix")["ok"] = True
+        saved.save()
+        self.critical_review()
+        (self.fake / "verify.json").write_text(json.dumps({"checks": [
+            {"id": i, "resolved": True, "evidence": f"test_a.py:{i}"} for i in (1, 2)]}))
+        result = self.run_cf()
+        self.assertIsNone(result["error"])
+        self.assertEqual([c["stage"] for c in self.calls()], ["build", "review", "review", "fix", "verify"])
+        self.assertFalse(self.calls()[2]["resume"])
+        self.assertEqual(result["fix"]["summary"], "fixed")
+
+    def test_completed_run_does_not_reuse_coverage_after_an_external_commit(self):
+        result = self.run_cf()
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        self.assertIn(head, result["prBody"])
+        subprocess.run(["git", "-c", "user.email=a@b", "-c", "user.name=a", "commit",
+                        "--allow-empty", "-qm", "external change"], check=True)
+        resumed = self.run_cf()
+        self.assertIn("revision changed", resumed["error"])
+        self.assertEqual([c["stage"] for c in self.calls()], ["build", "review"])
+
+    def test_invalid_review_requires_another_read_only_answer(self):
+        for i, invalid in enumerate([{}, {"findings": None}, {"findings": [], "coverage": []},
+                                     {"coverage": [], "findings": [{"severity": "unknown"}]}]):
+            with self.subTest(invalid=invalid):
+                (self.fake / "review.json").write_text(json.dumps(invalid))
+                self.assertIn("review", self.run_cf(stamp=f"r{i}")["error"])
+                (self.fake / "review.json").unlink()
+                self.assertIsNone(self.run_cf(stamp=f"r{i}")["error"])
+                self.assertTrue(self.calls()[-1]["resume"])
 
     def test_cut_off_turn_resumes_in_its_thread(self):
         (self.fake / "fail-build").touch()
@@ -209,10 +313,10 @@ class CodexFeatureTest(unittest.TestCase):
         review = [c for c in self.calls() if c["stage"] == "review"]
         self.assertEqual(len(review), 2)
         self.assertTrue(review[1]["resume"])
-        self.assertIn('sandbox_mode="read-only"', review[1]["args"])
+        self.assertIn('default_permissions="dark-factory-lead"', review[1]["args"])
 
     def test_a_passed_gate_is_not_run_again_on_a_rerun(self):
-        (self.fake / "review.json").write_text(json.dumps({"findings": [
+        (self.fake / "review.json").write_text(json.dumps({"coverage": [{"scenario": "add x", "evidence": "test_a.py"}], "findings": [
             {"file": "a.py", "line": 1, "summary": "bug", "severity": "major", "fix": ""}]}))
         (self.fake / "fail-fix").touch()
         self.assertEqual(self.run_cf()["error"], "codex: stream disconnected")

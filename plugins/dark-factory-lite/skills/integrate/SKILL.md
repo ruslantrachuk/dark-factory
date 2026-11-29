@@ -14,6 +14,10 @@ description: >
 > project's pre-push hook (`.githooks/pre-push`); a frontend with its own lane (`frontendDir`) runs typecheck, lint and
 > tests there when it was touched.
 
+With the coordinator module the lead dispatches this skill to a separate builder/integrator, including direct
+requests to run the gates or fix a red build, and returns failing evidence to that writer for formatting, root-cause
+fixes and commits. If the writer is unavailable, the finding stays open and the lead reports the blocker before edits.
+
 The integrator is the only writer to git and bd for the batch: one writer means no `index.lock` or database races and
 no two hands on one file.
 

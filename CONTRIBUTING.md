@@ -71,8 +71,8 @@ python3 plugins/dark-factory/templates/base/scripts/check_doc_links.py --root pl
 # Shell syntax of every script
 find . -name '*.sh' -not -path './node_modules/*' -print0 | xargs -0 -n1 bash -n
 
-# feature pipeline: the wave file-scope check of feature-core (plain node tests, no agents)
-node --test tests/test_feature_core_disjointness.mjs
+# Feature pipeline file scope, requirements handoff and review results (plain Node tests, no agents)
+node --test tests/test_feature_core_disjointness.mjs tests/test_feature_review_contract.mjs
 
 # feature pipeline workflows (in the plugin): control-flow dry runs with fake agents, no tokens spent (bare script
 # names); DRYRUN_EXPECT_ERROR makes a run fail unless its error matches — null, a spent budget, the agent cap

@@ -8,6 +8,11 @@ runs on its own: every step is text Claude reads, and every command it runs goes
 Install it from the Claude plugin directory, or from this repository's marketplace (`dark-factory-lite` in the
 `ruslantrachuk/dark-factory` marketplace).
 
+To keep the main conversation out of the code, start it as the coordinator: `claude --agent
+dark-factory-lite:coordinator`. It reads and dispatches; a separate builder makes every change, one-line ones and
+review fixes included. In the light edition this is instructions only; the full edition's coordinator module adds a
+launcher whose hook enforces it. A conversation started without `--agent` edits the project itself.
+
 ## What is inside
 
 | Skill | Use when |
@@ -21,6 +26,8 @@ Install it from the Claude plugin directory, or from this repository's marketpla
 
 | Role (agent) | What it does |
 |---|---|
+| `coordinator` | delegates all implementation and review from the main conversation |
+| `operator` | runs authorized repository operations in a separate context |
 | `tech-lead` | sizes and shapes work, critiques a plan against the code, scores job size; read-only |
 | `product-owner` | judges a task from the product side, writes WHEN/THEN acceptance scenarios, scores value; read-only |
 | `reviewer` | a fresh-context review of a diff or branch through one lens at a time; never edits |

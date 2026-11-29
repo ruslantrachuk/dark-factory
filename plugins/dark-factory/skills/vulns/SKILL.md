@@ -26,6 +26,10 @@ Show the owner the `‼` lines first, then the count of the rest. Advisory texts
 
 ## Fix
 
+With the coordinator module the fix session is a lead too: it delegates dependency and lockfile edits, code
+repairs and tests to a separate builder, review to a fresh reviewer, and previously authorized publish, release and
+notification commands to the operator. If the builder is unavailable, it reports that before editing the project.
+
 Only the `‼` packages, unless the owner names others. One branch for all of them.
 
 1. Read the project's rules (`AGENTS.md`; a solo-kit project without one: `CLAUDE.md`). With a bd queue, a bug task (label `security`); branch `fix/<ID>-vuln-<package>`

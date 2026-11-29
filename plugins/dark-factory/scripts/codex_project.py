@@ -11,6 +11,8 @@ would say so. This script does what the Codex TUI does when the owner approves t
   codex_project.py check [--project DIR] [--json]   report; exit 0 when everything is in force, 1 otherwise
   codex_project.py domains <domain,domain,…>        the network allowlist of the permission profile, in the user's
                                                     config (a project layer cannot narrow the network by domain)
+  codex_project.py session-start                    the plugin's SessionStart hook: with the coordinator module, tells
+                                                    a Codex session it is the read-only lead (hook JSON on stdin)
 
 The project is the main checkout of the git repository at DIR (default: the current directory): a git worktree
 inherits the main checkout's trust and approvals. Writes go to the user's config.toml of $CODEX_HOME (~/.codex).
@@ -30,6 +32,8 @@ import threading
 from pathlib import Path
 
 PLUGIN_ID = "dark-factory@dark-factory"
+LEAD_PROFILE = "dark-factory-lead"  # read-only: the runner's reviewers, and the lead with the coordinator module
+COORDINATOR_MARK = ".claude/factory/coordinator.env"  # fleet.COORDINATOR_MARK
 PROFILE = "dark-factory"  # the permission profile the module's .codex/config.toml defines
 APPROVE = ("untrusted", "modified")  # hooks/list trustStatus values that need the owner's approval
 TIMEOUT = 60
@@ -139,6 +143,53 @@ def read_config(server: AppServer, root: Path) -> dict:
     return server.call("config/read", {"cwd": str(root)}).get("config") or {}
 
 
+def default_profile(root: Path) -> str:
+    """The profile an interactive Codex session should start with: the read-only lead with the coordinator module
+    (its marker in the main checkout, as fleet.py reads it), else the writer, so the session edits itself."""
+    return LEAD_PROFILE if (root / COORDINATOR_MARK).is_file() else PROFILE
+
+
+LEAD_CONTEXT = """The coordinator module is on in this project: this Codex session is the read-only development lead \
+(permission profile dark-factory-lead). Do not edit code, tests, configuration, generated files or specs yourself, \
+a one-line fix included. Hand each implementation to the detached runner, which builds in the writer profile and \
+reviews with fresh read-only reviewers: `codex_feature.py run` (skill dark-factory:feature, "The runner"; it needs \
+escalated permissions, which the human approves), then follow it with `codex_feature.py status`. If the runner cannot \
+start, stop before writing and report what is missing. If this session can write files, its profile is not the lead's: \
+say so and run `codex_project.py check`."""
+
+
+def session_start(hook: dict) -> str:
+    """The lead's instructions for a Codex session in a project with the coordinator module, else nothing. Claude Code
+    gets its role from claude_dev.py (--agent dark-factory:coordinator); Codex has no role flag, so the hook says it."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from guard import is_codex  # one rule for "this hook runs in Codex"
+    cwd = hook.get("cwd")
+    if not is_codex(hook) or not isinstance(cwd, str) or not cwd:
+        return ""
+    try:
+        root = main_checkout(Path(cwd))
+    except (CodexError, OSError, IndexError):
+        return ""
+    return LEAD_CONTEXT if default_profile(root) == LEAD_PROFILE else ""
+
+
+def role_profiles_active(config: dict, expected: str = PROFILE) -> bool:
+    """The expected default profile is in force, and both profiles are defined: the detached runner's review turns
+    use the read-only lead whichever profile the interactive session starts with."""
+    profiles = config.get("permissions") or {}
+    lead, builder = profiles.get(LEAD_PROFILE) or {}, profiles.get(PROFILE) or {}
+    if (config.get("default_permissions") != expected or lead.get("extends") != ":read-only" or
+            builder.get("extends") != ":workspace"):
+        return False
+
+    def permits_write(rule) -> bool:
+        if isinstance(rule, dict):
+            return any(permits_write(child) for child in rule.values())
+        return rule == "write"
+
+    return not permits_write(lead.get("filesystem"))
+
+
 def report(server: AppServer, root: Path) -> dict:
     config = read_config(server, root)
     found, warnings, errors = hooks(server, root)
@@ -147,7 +198,8 @@ def report(server: AppServer, root: Path) -> dict:
         "project": str(root),
         "trusted": trust_level(config, root) == "trusted",
         "plugin": plugin_state(config),
-        "profile": config.get("default_permissions") == PROFILE,
+        "profile": role_profiles_active(config, default_profile(root)),
+        "expectedProfile": default_profile(root),
         "module": module,
         "hooks": [{"key": h.get("key"), "event": h.get("eventName"), "status": h.get("trustStatus")} for h in found],
         "warnings": warnings,
@@ -196,8 +248,10 @@ def print_report(r: dict, approved: list[str] | None = None) -> None:
     print(f"  {mark(r['trusted'])} trusted" + ("" if r["trusted"] else " — codex_project.py setup"))
     print(f"  {mark(r['module'])} module agent-codex (.codex/hooks.json)" +
           ("" if r["module"] else " — /dark-factory:add agent-codex"))
-    print(f"  {mark(r['profile'])} permission profile {PROFILE}" +
-          ("" if r["profile"] else " — not in force (the project is not trusted, or .codex/config.toml lost it)"))
+    expected = r.get("expectedProfile", PROFILE)
+    fix = (f" — not in force: .codex/config.toml needs both profiles and default_permissions = \"{expected}\""
+           f"{' (the coordinator module is on)' if expected == LEAD_PROFILE else ''}; then trust the project")
+    print(f"  {mark(r['profile'])} permission profile {expected}" + ("" if r["profile"] else fix))
     plugin_fix = {"missing": f" — the owner: codex plugin marketplace add <canon> && codex plugin add {PLUGIN_ID}",
                   "disabled": f" — enable it: [plugins.\"{PLUGIN_ID}\"] enabled = true"}
     print(f"  {mark(r['plugin'] == 'installed')} plugin {PLUGIN_ID}: {r['plugin']}{plugin_fix.get(r['plugin'], '')}")
@@ -217,11 +271,20 @@ def print_report(r: dict, approved: list[str] | None = None) -> None:
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("command", choices=("setup", "check", "domains"))
+    ap.add_argument("command", choices=("setup", "check", "domains", "session-start"))
     ap.add_argument("domains", nargs="?", default="")
     ap.add_argument("--project", default=".")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if a.command == "session-start":  # a hook: never fails the session
+        try:
+            hook = json.loads(sys.stdin.read() or "{}")
+            text = session_start(hook) if isinstance(hook, dict) else ""
+        except Exception:  # noqa: BLE001
+            text = ""
+        if text:
+            print(text)
+        return 0
     # PATH and the user's bin directories, as the fleet's units see them (provision may run from a shell without them)
     path = os.pathsep.join([os.environ.get("PATH", ""), *(str(Path.home() / d) for d in (".local/bin", "bin"))])
     codex = shutil.which("codex", path=path)

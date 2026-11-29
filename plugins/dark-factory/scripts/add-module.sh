@@ -2,7 +2,7 @@
 # Deterministic part of /dark-factory:add <module>: copy a module's files into the project.
 # Usage: add-module.sh <module> [--project DIR] [--dry-run]
 #   module: on-call (feedback-desk) | monitor (prod-monitor) | release (release-tag) | observability | code-audit
-#           | feature-pipeline | factory | agent-codex  (a module's directory name works too). `base` is deploy-base.sh.
+#           | feature-pipeline | factory | agent-codex | coordinator  (a module's directory name works too). `base` is deploy-base.sh.
 #
 # - Copies ${PLUGIN_ROOT}/templates/<module>/ into the project (default: the git top level of the cwd), does NOT
 #   overwrite existing files, reports every skip. The module's MANIFEST.md stays in the plugin. Files under
@@ -19,7 +19,7 @@
 set -euo pipefail
 
 PLUGIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-usage="Usage: add-module.sh <on-call|monitor|release|observability|code-audit|feature-pipeline|factory|agent-codex> [--project DIR] [--dry-run]"
+usage="Usage: add-module.sh <on-call|monitor|release|observability|code-audit|feature-pipeline|factory|agent-codex|coordinator> [--project DIR] [--dry-run]"
 
 [ $# -ge 1 ] || { echo "${usage}" >&2; exit 2; }
 module="$1"
@@ -38,7 +38,7 @@ case "${module}" in
   on-call|feedback-desk) dir="feedback-desk" ;;
   monitor|prod-monitor) dir="prod-monitor" ;;
   release|release-tag) dir="release-tag" ;;
-  observability|code-audit|feature-pipeline|factory) dir="${module}" ;;
+  observability|code-audit|feature-pipeline|factory|coordinator) dir="${module}" ;;
   agent-codex|codex) dir="agent-codex" ;;
   base) echo "✗ base is installed by deploy-base.sh (/dark-factory:add base)" >&2; exit 2 ;;
   *) echo "✗ unknown module: ${module}" >&2; echo "${usage}" >&2; exit 2 ;;
@@ -115,4 +115,30 @@ if [ -z "${dry}" ] && [ "${#copied_files[@]}" -gt 0 ]; then
   found="$(grep -ln '<[A-Za-z][^>]*>' "${copied_files[@]}" 2>/dev/null | grep -E '\.(md|sh|env|json|yml|yaml|py)$' \
     | sed "s|^${project}/|  |" || true)"
   printf '%s\n' "${found:-  (none)}"
+fi
+
+# The coordinator module on Codex: the interactive session starts in the read-only profile. Either order of install
+# (coordinator into a project with agent-codex, or agent-codex where the coordinator is on) ends with the lead as the
+# top-level default of the project's .codex/config.toml. That file is in git, so every machine's Codex session gets it.
+codex_config="${project}/.codex/config.toml"
+coordinator_on=""
+[ -f "${main}/.claude/factory/coordinator.env" ] && coordinator_on=1
+[ "${dir}" = "coordinator" ] && [ -n "${dry}" ] && coordinator_on=1  # the dry run did not write the switch
+if [ -n "${coordinator_on}" ] && [ -f "${codex_config}" ] && { [ "${dir}" = "coordinator" ] || [ "${dir}" = "agent-codex" ]; }; then
+  echo
+  if grep -qx 'default_permissions = "dark-factory-lead"' "${codex_config}"; then
+    echo "  Codex: .codex/config.toml already starts in dark-factory-lead"
+  elif ! grep -qx '\[permissions.dark-factory-lead\]' "${codex_config}"; then
+    echo "  ✗ Codex: .codex/config.toml has no [permissions.dark-factory-lead] profile: add it from the agent-codex"
+    echo "    template (the plugin's upgrade notes), then set default_permissions = \"dark-factory-lead\""
+  elif grep -qx 'default_permissions = "dark-factory"' "${codex_config}"; then
+    echo "  SET: .codex/config.toml default_permissions = \"dark-factory-lead\" (the read-only lead)"
+    if [ -z "${dry}" ]; then
+      sed -i.bak 's/^default_permissions = "dark-factory"$/default_permissions = "dark-factory-lead"/' "${codex_config}"
+      rm -f "${codex_config}.bak"
+    fi
+  else
+    echo "  ✗ Codex: no top-level default_permissions = \"dark-factory\" line in .codex/config.toml: set"
+    echo "    default_permissions = \"dark-factory-lead\" by hand"
+  fi
 fi

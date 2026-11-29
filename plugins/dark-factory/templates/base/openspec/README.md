@@ -75,7 +75,14 @@ The proposal's risks **must** state what to do if a risky item does not work out
 
 ## Spec skeptic before implement (large changes)
 
-For a `large` change, before implementation starts — a fresh read-only run over the factual claims of proposal/design about the codebase (files, symbols, dependencies, current behaviour): the context that wrote the spec does not see its own mistakes about the code. Finding format and triage — [../docs/review-contract.md](../docs/review-contract.md).
+While preparing a large change, name the smallest change that would give the requester the same observable outcome. Record the constraint that rules it out, or adopt it. For example, before specifying a new queue screen, check whether a saved filter on the existing screen serves the same users with the same permissions.
+
+Before sending the change to implementation, run these two checks in order:
+
+1. Give a fresh reader only the proposed behaviour and the selected phase. Withhold the planning conversation, implementation plan and repository during this check. Ask the reader to describe what a user observes in their own words and cite the passage that determines the result in one realistic edge case. If two materially different outcomes fit, record both and ask the owner to resolve the choice in the proposal.
+2. Give the spec skeptic the proposal, design and repository. Check factual claims about files, symbols, dependencies and current behaviour against the code. Record findings using the [review contract](../docs/review-contract.md).
+
+To evaluate the first check in a project, replay a completed change that the owner returned for misunderstood intent. Use the pre-build proposal and hide the return reason from the reader. Compare the question it raises with the actual return reason before adopting additional review rounds.
 
 ## A prod bug found during a change (FOUND_BUGS + xfail quarantine)
 

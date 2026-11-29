@@ -691,16 +691,49 @@ class JoinTest(unittest.TestCase):
         self.assertIn("line one ⏎ line two", lines[0])
         self.assertIn("not joined", lines[1])
 
-    def cli(self, *args, home=None):
+    def cli(self, *args, home=None, session=None, stdin=None):
         home = home or self.t / "home"
         (home / ".config/dark-factory/join").mkdir(parents=True, exist_ok=True)
         (home / ".config/dark-factory/join/shop.env").write_text(
             f"BROKER_URL=http://{self.addr}\nBROKER_TOKEN={self.shop_token}\n")
         env = {**os.environ, "HOME": str(home), "CLAUDE_CONFIG_DIR": str(self.t / "claude"),
                "FACTORY_STATE": str(self.t / "state"), "BROKER_TOKEN_FILE": str(self.t / "none/token")}
+        env.pop("CLAUDE_CODE_SESSION_ID", None)
+        if session:
+            env["CLAUDE_CODE_SESSION_ID"] = session
         r = subprocess.run([sys.executable, str(SCRIPTS / "broker_mcp.py"), *args], capture_output=True, text=True,
-                           env=env, timeout=60, cwd=str(self.client))
+                           env=env, timeout=60, cwd=str(self.client), input=stdin)
         return r.returncode, r.stdout, r.stderr
+
+    def test_a_resumed_session_takes_its_role_again_and_leave_forgets(self):
+        self.assertEqual(self.cli("join", "UI dev", session="s1")[0], 0)
+        first = self.b.status()["shop/ui-dev"]["session"]
+        # the app restarted and the session is opened at once: its old poll's lease is still fresh
+
+        def rejoin(sid):
+            code, out, err = self.cli("rejoin", stdin=json.dumps({"session_id": sid, "source": "resume"}))
+            self.assertEqual(code, 0, err)
+            return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out.strip() else ""
+        self.assertEqual(rejoin("s2"), "")  # another session: silent
+        note = rejoin("s1")
+        self.assertIn("holds the factory role shop/ui-dev again", note)
+        self.assertIn("poll shop/ui-dev", note)
+        self.assertIn("holds the factory role shop/ui-dev again", rejoin("s1"))  # the hook may fire twice
+        self.assertEqual(self.b.status()["shop/ui-dev"]["session"], first)  # the same session keeps its holder
+        self.assertEqual(self.cli("leave", "--role", "shop/ui-dev")[0], 0)
+        self.assertEqual(rejoin("s1"), "")  # left on purpose: not taken again
+
+    def test_a_silent_session_that_answers_again_is_back(self):
+        self.b.claim("shop/desk", "d1")
+        self.join()
+        self.b.store.x("UPDATE sessions SET seen_at = 0 WHERE role = 'shop/vpn'")
+        self.b.claim("shop/desk", "d1")
+        self.b.tick()
+        self.b.claim("shop/vpn", "h1")  # the laptop woke up: its poll claims the role again
+        self.b.claim("shop/vpn", "h1")
+        texts = [m["text"] for m in self.b.store.q("SELECT text FROM messages WHERE to_role = 'shop/desk' "
+                                                   "ORDER BY created_at")]
+        self.assertEqual([t.split(":")[0] for t in texts], ["shop/vpn joined", "shop/vpn left", "shop/vpn is back"])
 
     def test_a_running_session_joins_from_its_shell_without_a_restart(self):
         code, out, err = self.cli("join", "UI dev")
@@ -749,6 +782,34 @@ class JoinTest(unittest.TestCase):
         st = self.b.status()["shop/vpn"]
         self.assertEqual((st["session"], st["title"], st["session_url"]),
                          ("h1", "On-call for the VPN", "https://claude.ai/code/session_01XYZ"))
+
+    def test_live_roles_hear_when_a_session_joins_and_leaves(self):
+        self.b.claim("shop/desk", "d1")  # live; shop/ops holds no session, shop/dev's thread lapsed
+        self.b.register("shop/dev", "codex", "t1")
+        self.b.store.x("UPDATE sessions SET seen_at = 0 WHERE role = 'shop/dev'")
+
+        def heard(role):
+            return [m["text"] for m in self.b.store.q("SELECT text FROM messages WHERE to_role = ? ORDER BY created_at",
+                                                       (role,))]
+        self.join()
+        self.assertEqual(heard("shop/desk"),
+                         ["shop/vpn joined: On-call for the VPN (claude), session https://claude.ai/code/session_01XYZ"])
+        self.assertEqual((heard("shop/ops"), heard("shop/dev")), ([], []))
+        self.join()  # the same session again: not news
+        self.b.claim("shop/vpn", "h1")  # holding the role is not a join
+        self.assertEqual(len(heard("shop/desk")), 1)
+        self.assertTrue(self.b.release("shop/vpn", "h1"))
+        self.assertFalse(self.b.release("shop/vpn", "h1"))
+        self.assertEqual(heard("shop/desk")[1:], ["shop/vpn left: its session ended or let the role go"])
+        self.join(holder="h2")  # the next session (tomorrow's laptop) is news again
+        self.assertEqual(len(heard("shop/desk")), 3)
+        # a session that goes silent (closed, the laptop asleep) is told as gone once its claim lapses
+        self.b.store.x("UPDATE sessions SET seen_at = seen_at - ? WHERE role = 'shop/vpn'", (broker.CLAIM + 1,))
+        self.b.claim("shop/desk", "d1")
+        self.b.tick()
+        self.b.tick()
+        self.assertEqual(heard("shop/desk")[3:], ["shop/vpn left: its session went silent"])
+        self.assertEqual(self.b.store.q("SELECT * FROM sessions WHERE role = 'shop/vpn'"), [])
 
     def test_an_empty_token_file_lets_nobody_in(self):
         (self.t / "cfg/projects/hub.token").write_text("")

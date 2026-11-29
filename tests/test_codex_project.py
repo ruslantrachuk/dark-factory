@@ -43,6 +43,7 @@ for line in sys.stdin:
     elif method == "config/read":
         result = {"config": {"projects": {p: {"trust_level": "trusted"} for p in s.get("trusted", [])},
                              "plugins": s.get("plugins", {}),
+                             "permissions": s.get("permissions", {}),
                              **({"default_permissions": s["profile"]} if s.get("profile") and
                                 params.get("cwd") in s.get("trusted", []) else {})}}
     elif method == "hooks/list":
@@ -86,6 +87,8 @@ class CodexProjectTest(unittest.TestCase):
         self.write_state({
             "plugins": {"dark-factory@dark-factory": {"enabled": True}},
             "profile": "dark-factory",
+            "permissions": {"dark-factory-lead": {"extends": ":read-only"},
+                            "dark-factory": {"extends": ":workspace"}},
             "hooks": [{"key": f"{self.root}/.codex/hooks.json:session_start:0:0", "event": "sessionStart",
                        "hash": "p1", "project": True},
                       {"key": "dark-factory@dark-factory:hooks/hooks.json:pre_tool_use:0:0", "event": "preToolUse",
@@ -117,6 +120,48 @@ class CodexProjectTest(unittest.TestCase):
         self.assertIn("✗ permission profile", proc.stdout)
         self.assertIn("untrusted", proc.stdout)
         self.assertIn("skipped silently until approved", proc.stdout)
+
+    def test_default_profile_name_alone_does_not_establish_read_only_role(self):
+        self.assertEqual(self.run_script("setup").returncode, 0)
+        for lead in [{}, {"extends": ":workspace"},
+                     {"extends": ":read-only", "filesystem": {":workspace_roots": {"src": "write"}}}]:
+            with self.subTest(lead=lead):
+                state = self.read_state()
+                state["permissions"]["dark-factory-lead"] = lead
+                self.write_state(state)
+                result = self.run_script("check", "--json")
+                self.assertEqual(result.returncode, 1)
+                self.assertFalse(json.loads(result.stdout)["profile"])
+
+    def test_the_coordinator_module_expects_the_read_only_lead_by_default(self):
+        self.assertEqual(self.run_script("setup").returncode, 0)
+        self.assertEqual(json.loads(self.run_script("check", "--json").stdout)["expectedProfile"], "dark-factory")
+        mark = Path(self.root) / ".claude/factory/coordinator.env"
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text("# on\n")
+        result = self.run_script("check", "--json")
+        self.assertEqual(result.returncode, 1)  # the writer is still the default
+        self.assertEqual(json.loads(result.stdout)["expectedProfile"], "dark-factory-lead")
+        text = self.run_script("check").stdout
+        self.assertIn("✗ permission profile dark-factory-lead", text)
+        self.assertIn('default_permissions = "dark-factory-lead" (the coordinator module is on)', text)
+        state = self.read_state()
+        state["profile"] = "dark-factory-lead"
+        self.write_state(state)
+        self.assertEqual(self.run_script("check", "--json").returncode, 0)
+        self.assertIn("✓ permission profile dark-factory-lead", self.run_script("check").stdout)
+
+    def test_without_the_module_the_writer_is_the_default_and_the_lead_must_still_exist(self):
+        self.assertEqual(self.run_script("setup").returncode, 0)
+        self.assertIn("✓ permission profile dark-factory\n", self.run_script("check").stdout)
+        state = self.read_state()
+        state["profile"] = "dark-factory-lead"  # a read-only session without the module could not build
+        self.write_state(state)
+        self.assertEqual(self.run_script("check").returncode, 1)
+        state["profile"] = "dark-factory"
+        del state["permissions"]["dark-factory-lead"]  # the runner's reviewers need it
+        self.write_state(state)
+        self.assertEqual(self.run_script("check").returncode, 1)
 
     def test_setup_trusts_the_project_and_approves_the_project_and_plugin_hooks(self):
         proc = self.run_script("setup")
@@ -182,6 +227,41 @@ class CodexProjectTest(unittest.TestCase):
         empty = subprocess.run([sys.executable, str(SCRIPT), "domains", " , "], capture_output=True, text=True,
                                env=env, timeout=30)
         self.assertEqual(empty.returncode, 2)
+
+    def session_start(self, hook, codex_home=None) -> subprocess.CompletedProcess:
+        env = {**self.git_env(), "CODEX_HOME": str(codex_home or self.home)}
+        return subprocess.run([sys.executable, str(SCRIPT), "session-start"], input=hook, capture_output=True,
+                              text=True, env=env, timeout=30)
+
+    def test_session_start_tells_a_codex_session_it_is_the_lead_only_with_the_module(self):
+        rollout = str(self.home / "sessions/2026/11/29/rollout-x.jsonl")
+        codex = json.dumps({"cwd": self.root, "transcript_path": rollout, "hook_event_name": "SessionStart"})
+        quiet = self.session_start(codex)
+        self.assertEqual((quiet.returncode, quiet.stdout), (0, ""))  # no module: the session builds itself
+        mark = Path(self.root) / ".claude/factory/coordinator.env"
+        mark.parent.mkdir(parents=True)
+        mark.write_text("# on\n")
+        lead = self.session_start(codex)
+        self.assertEqual(lead.returncode, 0)
+        self.assertIn("read-only development lead", lead.stdout)
+        self.assertIn("codex_feature.py run", lead.stdout)
+        env = self.git_env()
+        for args in (["commit", "-q", "--allow-empty", "-m", "x"], ["worktree", "add", "-q", "wt"]):
+            subprocess.run(["git", "-C", self.root, "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                           check=True, env=env)
+        from_worktree = json.dumps({"cwd": f"{self.root}/wt", "transcript_path": rollout})
+        self.assertIn("read-only development lead", self.session_start(from_worktree).stdout)  # the main checkout's switch
+        claude = json.dumps({"cwd": self.root, "transcript_path": str(Path(self.root) / "x/session.jsonl")})
+        self.assertEqual(self.session_start(claude).stdout, "")  # Claude Code gets its role from claude_dev.py
+        for broken in ("", "not json", "[]", json.dumps({"transcript_path": rollout})):
+            proc = self.session_start(broken)
+            self.assertEqual((proc.returncode, proc.stdout), (0, ""), broken)  # a hook never fails the session
+
+    def test_the_plugin_runs_session_start_in_every_session(self):
+        hooks = json.loads((ROOT / "plugins/dark-factory/hooks/hooks.json").read_text())["hooks"]["SessionStart"]
+        groups = [g for g in hooks if any("codex_project.py\" session-start" in h["command"] for h in g["hooks"])]
+        self.assertEqual(len(groups), 1)
+        self.assertNotIn("matcher", groups[0])  # startup, resume and compact: the role must survive a compaction
 
     def test_not_a_repository_is_an_error(self):
         with tempfile.TemporaryDirectory() as d:

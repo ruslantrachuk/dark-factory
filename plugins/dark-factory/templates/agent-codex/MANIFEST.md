@@ -23,7 +23,7 @@ the install is the files plus trust plus approval, and a check that shows when a
 | Artifact | What it does |
 |---|---|
 | `.codex/hooks.json` | `SessionStart` with the empty matcher (startup, resume and compact) → `bash "$(git rev-parse --show-toplevel)/scripts/agent/session-start.sh" codex`: the shared session header, from any subdirectory the session starts in |
-| `.codex/config.toml` | `default_permissions = "dark-factory"`: a profile that extends Codex's `:workspace` (read the disk, write the project) and denies `**/.env*` in the project, `~/.ssh`, `~/.aws`, `~/.codex/auth.json`, `~/.claude/.credentials.json`; network on. Enables the `dark-factory@dark-factory` plugin |
+| `.codex/config.toml` | Two permission profiles. The default `dark-factory` writes the project (the `:workspace` profile, a writable `.git` with its hooks and config read-only) with the configured network policy; the read-only `dark-factory-lead` serves the detached runner's reviewers, and with the coordinator module the interactive session too. Both profiles deny project `**/.env*`, `~/.ssh`, `~/.aws`, `~/.codex/auth.json` and `~/.claude/.credentials.json`. Enables the `dark-factory@dark-factory` plugin |
 | `.codex/rules/dark-factory.rules` | Codex execpolicy, the second line after the guard: `forbidden` for the plain forms of a force push, `--no-verify` on commit/push/merge/rebase, `git config core.hooksPath`, `gh pr merge` (merging goes through `scripts/merge-feature.sh`). Prefix rules on argv: they miss a flag later in the line, which the guard catches |
 | plugin `scripts/codex_project.py` (not copied) | `setup` trusts the project and approves its hooks and the plugin's, through `codex app-server` as the Codex TUI does; `check` reports trust, the profile in force, the plugin, and each hook's status (`trusted` / `untrusted` / `modified`); `--json`; exit 1 when something is off |
 
@@ -36,6 +36,18 @@ in a Codex session is therefore the human's, by hand. The quota guard measures a
 subscription (`account/rateLimits/read` through `codex app-server`, no model request, its own cache): the same
 thresholds and stages, over the windows the plan has (5 hours and a week, or one 30-day window), and "no new work"
 when the server says ordinary use is not allowed. `python3 <plugin root>/scripts/quota.py status --agent codex` shows it.
+
+## The read-only profile
+
+The detached runner (`codex_feature.py`) reviews in the read-only `dark-factory-lead` profile and builds in
+`dark-factory`; a named profile keeps the project's secret fences on resumed turns too. An existing installation
+adds the `[permissions.dark-factory-lead…]` tables from the template's `.codex/config.toml`, with the same custom
+secret-deny paths as its writer profile, and keeps `default_permissions = "dark-factory"`. Then
+`codex_project.py check --project <project>` shows both profiles in force.
+
+The interactive session keeps the writer profile and edits the project itself. With the coordinator module
+(`/dark-factory:add coordinator`, its manifest) the default becomes the read-only lead and the session delegates every
+write.
 
 ## Properties (do not change without a reason)
 

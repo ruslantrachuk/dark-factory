@@ -48,6 +48,13 @@ class SkillCheckCases(unittest.TestCase):
                         self.assertEqual(script.read_bytes(), shared[script.name],
                                          f"copy {d.name}/{script.name} differs from _fixtures/: copy it again")
 
+    def test_the_coordinator_case_gives_the_role_its_current_text(self) -> None:
+        role = (CASES.parent / "agents/coordinator.md").read_text().split("---\n", 2)[2]
+        prompt = (CASES / "coordinator-delegates/prompt.md").read_text()
+        given = prompt.split("append_system_prompt: |\n", 1)[1].split("\n---\n", 1)[0]
+        self.assertEqual(" ".join(given.split()), " ".join(role.split()),
+                         "agents/coordinator.md changed: copy its text into the case's append_system_prompt")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,7 +10,8 @@ review lenses are all separate agents. It is for **unattended runs**: a big task
 while you are away. In an interactive session do not launch it: work in the session itself with the same stage skills
 the pipeline uses — `plan` → `build-tdd` per slice → `integrate` → the `reviewer` role → `wrap` — and the roles
 directly (`size-task`, `feature-sanity-check`, the `tech-lead`, `product-owner` and `reviewer` roles, below).
-Launch the pipeline only when you are leaving it to run alone.
+Launch the pipeline only when you are leaving it to run alone. With the coordinator module the interactive session
+leads read-only: the same stages go to a separate builder and a fresh reviewer.
 
 | File | Registered as | Role |
 |---|---|---|
@@ -46,7 +47,7 @@ plugins), tens of thousands of tokens before any work, so the number of agents i
 | | `pipeline` | `session` (default) |
 |---|---|---|
 | The run | each stage by its own agents: repo root, branch, sizing, plan, critic, overlap check, bridge, build waves, integration, review lenses, fix, wrap-up; a small task goes to `feature-lite` | ONE `builder` does the whole task by the stage skills — branch, `plan`, `build-tdd` and `integrate` per slice, the full gate, `wrap` — then one `reviewer`; a `fix` agent only for critical or major findings |
-| Agents | 5–6 for a small task (`feature-lite`: build, review, a fix when needed, wrap), about 30 for an 8-subtask phase | 2, or 3 with a fix (plus `pr` when `stopBeforePR` is false) |
+| Agents | 5–6 for a small task (`feature-lite`: build, review, a fix when needed, wrap), about 30 for an 8-subtask phase | 2 for a clean branch. A fix costs one more call. Critical findings also need a fresh verification call. Publishing a PR uses one additional call. |
 | Fits | a wide phase of independent slices, where parallel wall time matters | most tasks: one writer sees every earlier decision |
 
 Session mode has no split of a too-wide phase, no plan critic and no overlap check with other branches: those are
@@ -57,8 +58,8 @@ returns the same result. Its result also carries `turns` and `maxTurns` in place
 - **Build.** One `codex exec` thread does the whole task by the stage skills.
 - **Gate.** The script runs the project's `testCmd` and `lintCmd` itself. A red gate goes back to the builder's thread
   (`codex exec resume`), at most twice.
-- **Review.** A fresh read-only thread reviews the diff.
-- **Fix.** Critical and major findings go back to the builder's thread, and then the gate runs again.
+- **Review.** A fresh read-only thread reads the approved requirements and the diff, and records evidence for each in-scope scenario.
+- **Fix.** Critical and major findings go back to the builder's thread, and then the gate runs again. A fresh read-only thread checks each critical finding on the resulting revision. Missing evidence leaves it open.
 - **Resume and quota.** State lives in `~/.local/state/dark-factory/codex-runs/<stamp>.json`. Running again with the
   same `--stamp` skips the stages that are done and resumes one that was cut off in its own thread. Before each turn
   the script checks Codex's quota; at "no new work" it stops with `error: "quota"`.

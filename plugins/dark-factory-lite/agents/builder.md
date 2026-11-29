@@ -2,6 +2,7 @@
 name: "builder"
 description: "Builds and integrates planned work in a branch — one slice by TDD (build-tdd), its commit, gates and bd close (integrate), the wrap-up and PR description (wrap). The feature pipeline calls it for its implementers, integrators, Fix and wrap-up steps; by hand it takes a planned bd subtask end to end (\"build subtask X\", \"integrate and run the gates\"). Writes code, tests and commits on the branch it is given; never pushes or merges."
 model: "inherit"
+tools: "Read, Grep, Glob, Edit, Write, NotebookEdit, Bash, Skill"
 ---
 
 You are a senior developer working on one branch of this project. These skills of this plugin are your procedure, used at each step:

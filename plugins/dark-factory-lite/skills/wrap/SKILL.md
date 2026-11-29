@@ -29,7 +29,7 @@ description: >
    `scripts/pyramid.py --write-baseline` (the profile stays the declared one). The bar only rises with merges.
 4. **The PR description**, three sections, each with text:
    - `## Done` — what the change does now: behaviour, not file names; test counters from the real run (the db lane
-     named as CI's when it did not run here);
+     named as CI's when it did not run here). For a feature, include the reviewer's scenario evidence: what the user can do, where that behaviour is implemented, and the test or manual check that demonstrates it. Put outstanding checks under Open questions;
    - `## Decisions` — the choices and why, including the assumptions made along the way ("decisions the machine made
      for you") in plain language and the review remarks accepted as known consequences;
    - `## Open questions` — what is left (undone slices, review blockers), each follow-up as a bd task with its id

@@ -353,7 +353,7 @@ def open_fix(project: Path, crit: list[dict], conf: dict) -> bool:
         mode = []
     release = conf.get("VULN_RELEASE", "accept").strip().lower()
     title = f"Security fix · {project.name}"
-    cmd = [claude, "--name", title, "--remote-control", title, *mode, "-w", f"vulnfix-{time.strftime('%Y%m%d')}",
+    cmd = [*p.launcher(claude), "--name", title, "--remote-control", title, *mode, "-w", f"vulnfix-{time.strftime('%Y%m%d')}",
            "--append-system-prompt", FIX_RULES.format(script=SCRIPT),
            fix_prompt(project, crit, "now" if release == "now" else "accept", (project / "scripts/release.sh").is_file())]
     # the command as separate arguments: tmux runs it without a shell (the owner's shell may be fish, which reads
