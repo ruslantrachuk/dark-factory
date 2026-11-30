@@ -6,6 +6,7 @@
 #   prod-monitor.sh install   code copy, venv (uv), channel dependencies (bun), channel secret, mcp.json, desk.env, cron line
 #   prod-monitor.sh up        config.env check + install + restart of the On-call agent with the monitor channel (group ~1 min without it)
 #   prod-monitor.sh status    what works and what does not
+#   prod-monitor.sh cron      the crontab lines install writes (WATCHDOG_EVERY_S), nothing changed
 #   prod-monitor.sh test      test event all the way to the group (the On-call agent posts it as is)
 #   prod-monitor.sh run       one monitor pass now (~40 s, uses the subscription)
 #   prod-monitor.sh down      remove from cron (the On-call agent and the channel stay)
@@ -32,6 +33,9 @@ BUN="${BUN_BIN:-$HOME/.bun/bin}/bun"
 CHANNEL_URL="http://127.0.0.1:$MONITOR_CHANNEL_PORT"
 PM_CHANNEL_TOKEN="$PM_STATE/channel.token"
 CRON_TAG="# prod-monitor $PM_ROOT"
+# How often the watchdog runs, in seconds: 60 (one cron line), or 30, 20, 15, 10 — one line per offset with a
+# `sleep` in front; flock keeps two passes from overlapping. Shorter = an incident reaches the monitor sooner.
+WATCHDOG_EVERY_S="${WATCHDOG_EVERY_S:-60}"
 DESK="$REPO/scripts/feedback-desk.sh"
 DESK_CONFIG="$REPO/.claude/feedback-desk/config.env"
 
@@ -53,10 +57,20 @@ say() { echo "prod-monitor: $*"; }
 mark() { if eval "$2"; then echo "  ✓ $1"; else echo "  ✗ $1"; fi; }
 
 cron_line() {
-  echo "* * * * * PATH=/usr/local/bin:/usr/bin:/bin flock -n $PM_STATE/watchdog.lock env -C $PM_ROOT PM_ROOT=$PM_ROOT PROD_MONITOR_STATE=$PM_STATE PROD_MONITOR_CONFIG=$PM_CONFIG $PM_VENV/bin/python -m prod_monitor.watchdog >> $PM_STATE/watchdog.log 2>&1 $CRON_TAG"
+  case "$WATCHDOG_EVERY_S" in
+    60|30|20|15|10) ;;
+    *) say "WATCHDOG_EVERY_S=$WATCHDOG_EVERY_S: use 60, 30, 20, 15 or 10" >&2; return 1 ;;
+  esac
+  local off pre
+  for ((off = 0; off < 60; off += WATCHDOG_EVERY_S)); do
+    pre=""; [ "$off" -eq 0 ] || pre="sleep $off; "
+    echo "* * * * * ${pre}PATH=/usr/local/bin:/usr/bin:/bin flock -n $PM_STATE/watchdog.lock env -C $PM_ROOT PM_ROOT=$PM_ROOT PROD_MONITOR_STATE=$PM_STATE PROD_MONITOR_CONFIG=$PM_CONFIG $PM_VENV/bin/python -m prod_monitor.watchdog >> $PM_STATE/watchdog.log 2>&1 $CRON_TAG"
+  done
 }
 
 install() {
+  local lines
+  lines="$(cron_line)" || exit 1  # a bad WATCHDOG_EVERY_S stops here, before anything is written
   # Only the code of project.py is searched: its comments name the paths as `~/.config/<project>` for documentation,
   # and they stay so in a filled-in file. (A here-string, not a pipe: grep -q exits early and pipefail would read the
   # writer's SIGPIPE as "not found".)
@@ -106,8 +120,8 @@ os.replace(path + ".tmp", path)
 PY
   )
   rest="$(cron_without_ours)" || exit 1
-  { [ -z "$rest" ] || printf '%s\n' "$rest"; cron_line; } | crontab -
-  say "installed in $PM_HOME, watchdog in cron once a minute; channel $CHANNEL_URL"
+  { [ -z "$rest" ] || printf '%s\n' "$rest"; printf '%s\n' "$lines"; } | crontab -
+  say "installed in $PM_HOME, watchdog in cron every ${WATCHDOG_EVERY_S}s; channel $CHANNEL_URL"
   [ -f "$PM_TOKEN_ENV" ] || say "no $PM_TOKEN_ENV — the monitor will run on the current Claude Code login (it expires; better run setup-token.sh)"
 }
 
@@ -178,9 +192,10 @@ case "${1:-status}" in
   install) install ;;
   up) up ;;
   status) status ;;
+  cron) cron_line ;;
   test) py prod_monitor.monitor --test-delivery ;;
   run) py prod_monitor.monitor ;;
   down) rest="$(cron_without_ours)" || exit 1
         printf '%s\n' "$rest" | crontab -; say "watchdog removed from cron" ;;
-  *) echo "usage: $0 install|up|status|test|run|down" >&2; exit 2 ;;
+  *) echo "usage: $0 install|up|status|cron|test|run|down" >&2; exit 2 ;;
 esac

@@ -13,7 +13,7 @@ Factory module `prod-monitor`; the project-specific parts are `project.py` and `
 ## How it works
 
 ```
-(script) WATCHDOG, cron once a minute, no model — checks.py + project.RULES over the prod DB snapshot,
+(script) WATCHDOG, cron once a minute (WATCHDOG_EVERY_S: down to 10 s), no model — checks.py + project.RULES over the prod DB snapshot,
    │      failed release, DB access
    │ wakes on a change of anomalies / once an hour while one persists / scheduled slots project.SLOT_HOURS
    ▼
