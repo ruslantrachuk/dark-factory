@@ -79,6 +79,12 @@ flowchart LR
   call through when a hook fails. The quota guard keeps the default on purpose: its fail-closed mode is the
   opt-in `QUOTA_FAIL_CLOSED=1`, and its hook runs on every tool call, so blocking on its failure would stop even
   saving work.
+- **A skill's shell line runs before the guard.** A `` !`cmd` `` line in a skill or a custom command runs as the
+  skill loads, and PreToolUse does not fire for it: a command an allow rule covers (project or user settings) runs
+  unchecked, so an agent that writes a skill into `.claude/skills/` and calls it would get past the guard. The kit's
+  settings set `"disableSkillShellExecution": true` (the templates and `/dark-factory:init`, which adds it to an
+  existing file and keeps an owner's `false`); the line then reaches the model as a placeholder. The plugin's own
+  skills have no such lines (a test holds that). Bundled Claude Code skills are not affected by the flag.
 - **The guard is static.** It reads tool calls, so a script written and then run, an alias, a subprocess or an
   arbitrary interpreter gets past it, and a human can start a session with `GUARD=off`. It stops mistakes, not a
   determined agent; GitHub rules and the sandbox are the gates. The same holds for the release and acceptance
