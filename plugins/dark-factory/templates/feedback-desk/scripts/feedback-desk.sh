@@ -10,6 +10,7 @@
 #   scripts/feedback-desk.sh down     stop it
 #   scripts/feedback-desk.sh restart  stop and start (after editing the config or the role)
 #   scripts/feedback-desk.sh rules    the permission rules the session gets (what it may Read)
+#   scripts/feedback-desk.sh role     the role text the session starts with (ROLE.md and the group's chat_id)
 #   scripts/feedback-desk.sh deploy-allowed <from_id>
 #                                     exit 0 only if deploy from the chat is switched on and the id is listed
 #   scripts/feedback-desk.sh accept <PR> <sender-id> <message-link-or-id>
@@ -326,6 +327,15 @@ confirm_dev_channel() {  # <expected server:… names>
   say "did not see the development channel prompt for $* — check: tmux attach -t $DESK_TMUX"
 }
 
+# The role the session starts with: ROLE.md, then the group's chat_id. The plugin's reply tool needs a chat_id, and
+# the session otherwise learns it only from a group message — a monitor event or a development session's "send to
+# the group" that comes first after a start had nowhere to go. The id stays out of ROLE.md (kept in git).
+desk_role() {
+  cat "$ROLE_FILE"
+  [ -n "$DESK_GROUP_ID" ] && printf '\nThe group: chat_id %s. Post to it with reply and this chat_id; you need no earlier message from it.\n' "$DESK_GROUP_ID"
+  return 0
+}
+
 up() {
   # The desk unit and its watch timer both run `up` at boot: the second waits for the first, then sees it running.
   if command -v flock >/dev/null; then
@@ -348,6 +358,8 @@ up() {
     fi
   fi
   local deny; deny="$(desk_deny_rules)"
+  local role="$DESK_STATE_DIR/role.md"  # outside git: it carries the group's chat_id
+  mkdir -p "$DESK_STATE_DIR"; desk_role > "$role"
   [ -n "$deny" ] && disallowed=(--disallowedTools "$deny")
   # QUOTA_ROLE=desk: the quota guard (dark-factory plugin) never cuts off answering the client.
   # DF_UNATTENDED=1: nobody answers a permission dialog here, so the guard denies fence changes instead of asking.
@@ -360,7 +372,7 @@ up() {
     --tools "$DESK_TOOLS" --permission-mode "$DESK_PERMISSION_MODE" \
     --allowedTools "$(desk_allow_rules)" "${disallowed[@]}" \
     --channels "plugin:$DESK_PLUGIN" "${dev[@]}" \
-    --append-system-prompt-file "$ROLE_FILE" 9>&-  # the tmux server must not hold the start lock for its lifetime
+    --append-system-prompt-file "$role" 9>&-  # the tmux server must not hold the start lock for its lifetime
   [ ${#dev[@]} -gt 0 ] && confirm_dev_channel "${servers[@]}"
   for _ in $(seq 1 30); do is_up && break; sleep 1; done
   is_up || fail "did not start — check: tmux attach -t $DESK_TMUX"
@@ -378,8 +390,9 @@ case "${1:-status}" in
   down) down ;;
   restart) down; up ;;
   rules) echo "allow: $(desk_allow_rules)"; echo "deny:  $(desk_deny_rules)" ;;
+  role) desk_role ;;
   deploy-allowed) deploy_allowed "${2:-}" ;;
   accept) shift; accept_pr "$@" ;;
   release) shift; release_cmd "$@" ;;
-  *) echo "usage: $0 check|status|up|down|restart|rules|deploy-allowed <from_id>|accept <PR> <sender-id> <link>|release [--include-unaccepted <sender-id> <link>]" >&2; exit 2 ;;
+  *) echo "usage: $0 check|status|up|down|restart|rules|role|deploy-allowed <from_id>|accept <PR> <sender-id> <link>|release [--include-unaccepted <sender-id> <link>]" >&2; exit 2 ;;
 esac

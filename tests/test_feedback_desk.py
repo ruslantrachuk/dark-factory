@@ -332,6 +332,16 @@ class StatusTest(DeskCase):
         self.assertEqual(self.desk("status", TMUX=other, TMUX_PANE="%0").returncode, 0)
 
 
+class RoleTest(DeskCase):
+    """The session starts with ROLE.md plus the group's chat_id: a monitor event can come before any group message."""
+
+    def test_the_role_names_the_group_chat_id(self) -> None:
+        out = self.desk("role", DESK_GROUP_ID="-1001")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(out.stdout.startswith("role\n"))
+        self.assertIn("chat_id -1001", out.stdout)
+
+
 class PlaceholderCheckTest(DeskCase):
     """`check` looks for unfilled settings; the template's own comments mention <project> and must not count."""
 
