@@ -90,7 +90,9 @@ One command plus the read-only database role. Needs On-call (`/dark-factory:add 
 1. **A read-only role in the production database.** The agent writes the `CREATE ROLE … LOGIN` and `GRANT SELECT` statements for
    exactly the tables the snapshot reads, and the role gets `default_transaction_read_only = on`; the owner chooses the password,
    runs the statements with an admin login and writes `PROD_RO_DATABASE_URL=…` into `~/.config/<project>/prod-watch.env`
-   (mode 0600). The agent never sees the URL.
+   (mode 0600). The agent never sees the URL. **A prod without a database the monitor can read** (an app on this
+   machine that writes a JSON-lines error log) skips this step: `project.py` defines `snapshot(now)` over the log
+   with the helpers of `sources.py`, and no access file is needed.
 2. **The hosting's read tools** as an MCP server in the *local* Claude Code config of the main checkout
    (`claude mcp add … --scope local`, with a read-scoped token the owner holds). The agent names the server.
 3. **The subscription token**, once a year: `scripts/ops/prod_monitor/setup-token.sh` in the owner's own terminal.
@@ -128,7 +130,8 @@ What a stopped monitor, a reboot and the day-to-day look like is in the `prod-mo
 - A process that runs as the same user can read the channel secret; the secret separates other users and services,
   not code running under the owner's account.
 - Autostart after reboot — shared with feedback-desk (`feedback-desk.sh up` also brings up the channel).
-- One snapshot source — Postgres; hosting other than through the MCP in `project.py` is not generalised.
+- Snapshot sources — Postgres (`SNAPSHOT_SQL`) or a project function over a local JSON-lines log (`sources.py`);
+  hosting other than through the MCP in `project.py` is not generalised.
 
 ## Abandon criterion
 
