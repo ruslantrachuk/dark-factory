@@ -11,7 +11,8 @@ The kit comes from the plugin's templates/:
   templates/base/scripts/merge-feature.sh    the canonical merge script; MAIN_BRANCH and MERGE_FLAG filled in
   templates/solo/.claude/fences.env          FENCE_LEVEL=solo — also opts the project in to the plugin's guards
   templates/solo/.githooks/pre-push          runs TEST_CMD if given, otherwise a no-op with a hint
-  templates/solo/.claude/settings.json       extraKnownMarketplaces + enabledPlugins, so collaborators are offered the plugin
+  templates/solo/.claude/settings.json       extraKnownMarketplaces + enabledPlugins, so collaborators are offered the plugin,
+                                             and disableSkillShellExecution, so a skill's `!` line cannot run past the guard
 and `git config --local core.hooksPath .githooks` when no other hooks path is set.
 
 Usage: init_kit.py [--project DIR] [--apply] [--main-branch NAME] [--merge-flag merge|squash|rebase]
@@ -176,6 +177,11 @@ def pinned(source: dict) -> dict:
     return {**source, "ref": f"v{version.split('.')[0]}"}
 
 
+# A skill's `!`cmd` line runs as the skill loads, before any PreToolUse hook: the guard never sees it, and a
+# command an allow rule covers runs unchecked. The kit's skills have none; the flag closes that path.
+SETTINGS_FLAGS = {"disableSkillShellExecution": True}
+
+
 def plan_settings(plan: Plan, source: dict) -> None:
     rel = ".claude/settings.json"
     path = plan.root / rel
@@ -184,7 +190,7 @@ def plan_settings(plan: Plan, source: dict) -> None:
         "enabledPlugins": {PLUGIN_ID: True},
     }
     if not path.exists():
-        plan_file(plan, rel, json.dumps(wanted, indent=2) + "\n")
+        plan_file(plan, rel, json.dumps({**wanted, **SETTINGS_FLAGS}, indent=2) + "\n")
         return
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -205,6 +211,10 @@ def plan_settings(plan: Plan, source: dict) -> None:
             if name not in section:
                 section[name] = value
                 added.append(f"{key}.{name}")
+    for key, value in SETTINGS_FLAGS.items():
+        if key not in data:
+            data[key] = value
+            added.append(key)
     if not added:
         plan.add("SKIP (plugin keys present)", rel)
         return

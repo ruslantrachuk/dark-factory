@@ -43,6 +43,8 @@ yes in the Claude Code permission dialog, and is denied where nobody can answer 
 started with `DF_UNATTENDED=1`, a Codex session). The fence files are listed in `FENCE_FILE_RE` in
 `plugins/dark-factory/scripts/guard.py`: the settings, `fences.env`, the git hooks, the merge, release and feedback-desk
 scripts, the release workflow, Codex's hook, config and rules files and `.mcp.json`.
+A skill's `` !`cmd` `` line runs before any PreToolUse hook, so the kit's settings turn it off
+(`disableSkillShellExecution`); a project that sets it back to `false` reopens that path.
 It is **not a sandbox against a hostile agent**: it cannot see through a script written to a file and then run, an
 alias defined elsewhere, a subprocess or an arbitrary interpreter, and a human can restart a session with it off.
 Bypasses of that kind are known limits, not vulnerabilities; a plain command the guard is meant to deny and lets

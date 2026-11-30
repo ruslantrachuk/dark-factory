@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -70,6 +71,7 @@ class InitKitTest(unittest.TestCase):
         settings = json.loads((self.project / ".claude/settings.json").read_text())
         self.assertEqual(settings["enabledPlugins"], {"dark-factory@dark-factory": True})
         self.assertIn("dark-factory", settings["extraKnownMarketplaces"])
+        self.assertIs(settings["disableSkillShellExecution"], True)
         self.assertEqual(git(self.project, "config", "--get", "core.hooksPath"), ".githooks")
 
     def test_never_overwrites_and_appends_the_block_once(self):
@@ -93,6 +95,34 @@ class InitKitTest(unittest.TestCase):
         self.assertIn("SKIP (kit block present): CLAUDE.md", again)
         self.assertEqual((self.project / "CLAUDE.md").read_text(), claude)
         self.assertNotIn("CREATE", again)
+
+    def test_existing_settings_get_skill_shell_off_and_an_owner_choice_stays(self):
+        (self.project / ".claude").mkdir()
+        (self.project / ".claude/settings.json").write_text(json.dumps({"permissions": {"allow": ["Bash(ls:*)"]}}))
+        out = run(self.project, "--apply")
+        self.assertIn("disableSkillShellExecution", out)
+        settings = json.loads((self.project / ".claude/settings.json").read_text())
+        self.assertIs(settings["disableSkillShellExecution"], True)
+        (self.project / ".claude/settings.json").write_text(json.dumps(
+            {**settings, "disableSkillShellExecution": False}))
+        run(self.project, "--apply")
+        settings = json.loads((self.project / ".claude/settings.json").read_text())
+        self.assertIs(settings["disableSkillShellExecution"], False)  # the owner's choice stays
+
+    def test_every_template_settings_file_turns_skill_shell_off(self):
+        for settings in sorted(init_kit.PLUGIN_ROOT.glob("templates/*/.claude/settings.json")):
+            with self.subTest(settings.parent.parent.name):
+                self.assertIs(json.loads(settings.read_text())["disableSkillShellExecution"], True)
+
+    def test_the_plugins_skills_and_commands_have_no_skill_shell_lines(self):
+        # with the flag on, such a line would reach the model as a placeholder instead of its output
+        root = init_kit.PLUGIN_ROOT
+        files = [*root.glob("skills/**/*.md"), *root.glob("commands/**/*.md"), *root.glob("templates/**/.claude/skills/**/*.md"),
+                 *root.glob("templates/**/.claude/commands/**/*.md")]
+        self.assertTrue(files)
+        for path in files:
+            with self.subTest(str(path.relative_to(root))):
+                self.assertIsNone(re.search(r"!`[^`]+`", path.read_text(encoding="utf-8")))
 
     def test_other_hooks_path_is_kept(self):
         git(self.project, "config", "core.hooksPath", ".husky")
