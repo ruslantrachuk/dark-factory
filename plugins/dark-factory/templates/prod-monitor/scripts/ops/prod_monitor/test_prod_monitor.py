@@ -553,3 +553,32 @@ def test_a_function_check_returns_its_rows_without_the_database(monkeypatch: pyt
     monkeypatch.setattr(monitor, "read_only_connection", lambda: pytest.fail("the database must not be read"))
     out = json.loads(asyncio.run(monitor.db_check.handler({"name": "recent_errors"}))["content"][0]["text"])
     assert out["rows"] == [{"correlation_id": "c1"}]
+
+
+def _install(tmp_path: Path, project_py: str) -> subprocess.CompletedProcess:
+    script = _repo_copy(tmp_path, None)
+    (script.parent / "project.py").write_text(project_py)
+    return subprocess.run(["bash", str(script), "install"], capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "PM_ROOT": str(tmp_path / "pm"),
+                               "PROD_MONITOR_CONFIG": str(tmp_path / "cfg"), "MONITOR_CHANNEL_PORT": "1",
+                               "HOME": str(tmp_path)})  # no ~/.bun in this HOME
+
+
+FILLED = '''PROJECT = "shop"  # name in monitor texts and in ~/.config/<project>
+PFX = "shp"  # short prefix: ~/<pfx>-monitor
+# Without a database: ERRORS_LOG = Path("~/.local/state/<project>/prod/errors.jsonl")
+def snapshot(now):
+    return {}
+'''
+
+
+def test_install_ignores_placeholders_in_the_comments_of_a_filled_project_py(tmp_path: Path) -> None:
+    r = _install(tmp_path, FILLED)
+    assert "placeholders" not in r.stdout + r.stderr
+    assert "no Bun" in r.stdout + r.stderr  # it went past the placeholder check to the next one
+
+
+def test_install_still_refuses_an_unfilled_value(tmp_path: Path) -> None:
+    r = _install(tmp_path, FILLED.replace('PFX = "shp"', 'PFX = "<pfx>"'))
+    assert r.returncode == 1
+    assert "placeholders <…> remain" in r.stdout + r.stderr

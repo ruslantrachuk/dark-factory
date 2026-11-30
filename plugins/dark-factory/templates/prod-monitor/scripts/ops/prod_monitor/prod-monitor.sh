@@ -57,15 +57,20 @@ cron_line() {
 }
 
 install() {
+  # Only the code of project.py is searched: its comments name the paths as `~/.config/<project>` for documentation,
+  # and they stay so in a filled-in file. (A here-string, not a pipe: grep -q exits early and pipefail would read the
+  # writer's SIGPIPE as "not found".)
+  local code
+  code="$(sed -e 's/^[[:space:]]*#.*//' -e 's/[[:space:]]#[[:space:]].*//' "$SRC/project.py")"
+  if grep -qF -e '<project>' -e '<pfx>' -e '<abs path' -e '<https://' <<< "$code" ||
+      case "$PM_ROOT$PM_CONFIG$MONITOR_CHANNEL_PORT" in *'<'*) true ;; *) false ;; esac; then
+    say "placeholders <…> remain in project.py or the prod-monitor.sh header — fill them in (MANIFEST §Setup)"; exit 1
+  fi
   # A project with its own snapshot source (`def snapshot(` in project.py) reads no database: no access file needed.
   grep -q '^def snapshot(' "$SRC/project.py" || [ -f "$PM_ACCESS_ENV" ] ||
     { say "no prod DB access: $PM_ACCESS_ENV (PROD_RO_DATABASE_URL, read-only role)"; exit 1; }
   [ -x "$BUN" ] || { say "no Bun ($BUN): install it from https://bun.sh/docs/installation (a release zip checked against its SHASUMS256.txt, or your package manager)"; exit 1; }
   [ -f "$DESK_CONFIG" ] || { say "no On-call agent ($DESK_CONFIG) — set up the feedback-desk module first"; exit 1; }
-  if grep -qF -e '<project>' -e '<pfx>' -e '<abs path' -e '<https://' "$SRC/project.py" ||
-      case "$PM_ROOT$PM_CONFIG$MONITOR_CHANNEL_PORT" in *'<'*) true ;; *) false ;; esac; then
-    say "placeholders <…> remain in project.py or the prod-monitor.sh header — fill them in (MANIFEST §Setup)"; exit 1
-  fi
   mkdir -p "$PM_HOME" "$PM_STATE"
   rsync -a --delete --exclude node_modules --exclude mcp.json --exclude desk.env --exclude .repo_path \
     --exclude __pycache__ --exclude 'test_*.py' "$SRC/" "$PM_HOME/"
