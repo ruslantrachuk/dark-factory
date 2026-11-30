@@ -38,7 +38,7 @@ The deny rules are computed at start: a top-level entry created later stays read
 
 Module files:
 - `.claude/feedback-desk/config.env` — group, who can wake it, who may authorise a deploy, owners (`DESK_OWNER_IDS`), the board tools (`DESK_BOARD_TOOLS`), tools, model, name, Remote Control, state directory
-- `.claude/feedback-desk/ROLE.md` — the On-call role (`--append-system-prompt-file`)
+- `.claude/feedback-desk/ROLE.md` — the On-call role; the session starts with it plus the group's chat_id (`feedback-desk.sh role`, written to `<plugin state>/role.md`)
 - `scripts/feedback-desk.sh check|status|up|down|restart` — startup, idempotent; `accept` and `release` — the On-call's acceptance subcommands
 
 What the human does and what the agent does: **the bot token, pairing, permissions and the decision "who is in the
