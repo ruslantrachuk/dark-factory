@@ -47,13 +47,15 @@ def _text(payload: object) -> dict:
 
 @tool(
     "db_check",
-    f"Read-only prod DB check. name one of: {', '.join(project.CHECKS)}",
+    f"Read-only prod check (database or the project's snapshot source). name one of: {', '.join(project.CHECKS)}",
     {"name": str},
 )
 async def db_check(args: dict) -> dict:
     sql = project.CHECKS.get(args["name"])
     if sql is None:
         return _text({"error": f"unknown check, use one of {list(project.CHECKS)}"})
+    if callable(sql):  # a check over a non-database source (sources.py): it returns the rows itself
+        return _text({"now_utc": datetime.now(UTC), "rows": sql()})
     with read_only_connection() as conn:
         now = conn.execute("select now() t").fetchone()["t"]
         return _text({"now_utc": now, "rows": conn.execute(sql).fetchall()})

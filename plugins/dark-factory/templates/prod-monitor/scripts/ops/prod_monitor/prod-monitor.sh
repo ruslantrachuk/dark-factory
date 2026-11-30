@@ -57,7 +57,9 @@ cron_line() {
 }
 
 install() {
-  [ -f "$PM_ACCESS_ENV" ] || { say "no prod DB access: $PM_ACCESS_ENV (PROD_RO_DATABASE_URL, read-only role)"; exit 1; }
+  # A project with its own snapshot source (`def snapshot(` in project.py) reads no database: no access file needed.
+  grep -q '^def snapshot(' "$SRC/project.py" || [ -f "$PM_ACCESS_ENV" ] ||
+    { say "no prod DB access: $PM_ACCESS_ENV (PROD_RO_DATABASE_URL, read-only role)"; exit 1; }
   [ -x "$BUN" ] || { say "no Bun ($BUN): install it from https://bun.sh/docs/installation (a release zip checked against its SHASUMS256.txt, or your package manager)"; exit 1; }
   [ -f "$DESK_CONFIG" ] || { say "no On-call agent ($DESK_CONFIG) — set up the feedback-desk module first"; exit 1; }
   if grep -qF -e '<project>' -e '<pfx>' -e '<abs path' -e '<https://' "$SRC/project.py" ||

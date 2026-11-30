@@ -4,6 +4,7 @@ Module mechanics (rules, when to wake the monitor, what to send to the group, ag
 Test the project rules from project.RULES with your own tests next to these, following the rules below.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -498,3 +499,57 @@ def test_a_failing_crontab_listing_never_overwrites_the_crontab(tmp_path: Path) 
     assert r.returncode != 0
     assert "permission denied" in r.stderr
     assert (tmp_path / "cron.txt").read_text() == "0 3 * * * backup\n"
+
+
+# --- a prod without a readable database: the project's own snapshot source (sources.py) ---
+
+
+def test_jsonl_since_counts_entries_in_the_window_and_skips_broken_lines(tmp_path: Path) -> None:
+    from prod_monitor.sources import jsonl_since, jsonl_tail
+
+    log = tmp_path / "errors.jsonl"
+    lines = [
+        json.dumps({"ts": (NOW - timedelta(minutes=30)).isoformat(), "id": "old"}),
+        "not json at all",
+        json.dumps({"ts": (NOW - timedelta(minutes=2)).isoformat(), "id": "a"}),
+        json.dumps({"ts": "2026-10-21T11:59:00Z", "id": "b"}),
+        json.dumps({"id": "no time"}),
+    ]
+    log.write_text("\n".join(lines) + "\n")
+    assert [e["id"] for e in jsonl_since(log, NOW, timedelta(minutes=5))] == ["a", "b"]
+    assert [e["id"] for e in jsonl_tail(log, 2)] == ["b", "no time"]
+    assert jsonl_since(tmp_path / "missing.jsonl", NOW, timedelta(minutes=5)) == []
+
+
+def test_collect_uses_the_project_snapshot_and_needs_no_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    from prod_monitor import checks
+
+    monkeypatch.setattr(checks.project, "RELEASE_WORKFLOW", None)
+    monkeypatch.setattr(checks.project, "snapshot", lambda now: {"errors_5m": 2}, raising=False)
+    monkeypatch.setattr(checks, "read_only_connection", lambda: pytest.fail("the database must not be read"))
+    s = checks.collect()
+    assert s.row == {"errors_5m": 2} and s.db_error is None
+    assert {a.key for a in evaluate(s, [count_at_least("errors_5m", 1, "errors", "errors: {v}")])} == {"errors"}
+
+
+def test_an_unreadable_snapshot_source_is_an_anomaly(monkeypatch: pytest.MonkeyPatch) -> None:
+    from prod_monitor import checks
+
+    def broken(now: datetime) -> dict:
+        raise PermissionError("log")
+
+    monkeypatch.setattr(checks.project, "RELEASE_WORKFLOW", None)
+    monkeypatch.setattr(checks.project, "snapshot", broken, raising=False)
+    assert _keys(checks.collect()) == {"db_unreachable"}
+
+
+def test_a_function_check_returns_its_rows_without_the_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("claude_agent_sdk")
+    import asyncio
+
+    from prod_monitor import monitor
+
+    monkeypatch.setattr(monitor.project, "CHECKS", {"recent_errors": lambda: [{"correlation_id": "c1"}]})
+    monkeypatch.setattr(monitor, "read_only_connection", lambda: pytest.fail("the database must not be read"))
+    out = json.loads(asyncio.run(monitor.db_check.handler({"name": "recent_errors"}))["content"][0]["text"])
+    assert out["rows"] == [{"correlation_id": "c1"}]

@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 from datetime import timedelta  # noqa: F401 — for stale_after in RULES
 from pathlib import Path
+from typing import Any
 
 from .envfile import read_env_file
 from .rules import Rule, count_at_least, seconds_above, stale_after  # noqa: F401
@@ -53,6 +54,14 @@ SNAPSHOT_SQL = """
 select now() as now,
   (<query>) as <column>
 """
+# No database the monitor can read (prod on this machine, a log file instead)? Define `snapshot(now)` returning the
+# row (column → number or time) instead of SNAPSHOT_SQL, and make CHECKS functions returning rows. The access file
+# and the read-only role are then not needed. Illustrative example with a JSON-lines error log of the app:
+#   from .sources import jsonl_since, jsonl_tail
+#   ERRORS_LOG = Path("~/.local/state/<project>/prod/errors.jsonl").expanduser()
+#   def snapshot(now):
+#       return {"errors_5m": len(jsonl_since(ERRORS_LOG, now, timedelta(minutes=5)))}
+#   CHECKS = {"recent_errors": lambda: jsonl_tail(ERRORS_LOG, 10)}
 RULES: list[Rule] = [
     # Illustrative example:
     # count_at_least("overdue_jobs", 1, "jobs_overdue", "overdue jobs: {v}"),
@@ -65,7 +74,7 @@ RULES: list[Rule] = [
 # Checks the agent picks by name (it writes no SQL itself). Illustrative example:
 #   "overdue_jobs": "select count(*) n, min(run_at) oldest from jobs where ...",
 #   "outbox_24h_by_status": "select status, count(*) n from outbox where ... group by 1",
-CHECKS: dict[str, str] = {
+CHECKS: dict[str, Any] = {  # SQL text, or a function returning rows (see snapshot above)
     "<check name>": "<select …>",
 }
 
