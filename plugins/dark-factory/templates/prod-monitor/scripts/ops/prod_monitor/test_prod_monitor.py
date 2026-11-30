@@ -489,6 +489,33 @@ def test_down_removes_only_our_line(tmp_path: Path) -> None:
     assert (tmp_path / "cron.txt").read_text() == "0 3 * * * backup\n"
 
 
+def test_watchdog_every_30s_is_two_cron_lines_half_a_minute_apart(tmp_path: Path) -> None:
+    r = _script(tmp_path, FILE_CRONTAB, "cron")
+    assert r.returncode == 0, r.stderr
+    assert len(r.stdout.splitlines()) == 1 and "sleep" not in r.stdout  # default: once a minute
+
+    os.environ["WATCHDOG_EVERY_S"] = "30"
+    try:
+        r = _script(tmp_path, FILE_CRONTAB, "cron")
+    finally:
+        del os.environ["WATCHDOG_EVERY_S"]
+    lines = r.stdout.splitlines()
+    assert r.returncode == 0, r.stderr
+    assert len(lines) == 2
+    assert lines[0].startswith("* * * * * PATH=") and lines[1].startswith("* * * * * sleep 30; PATH=")
+    assert all(line.endswith(f"# prod-monitor {tmp_path / 'pm'}") for line in lines)  # down removes both
+
+
+def test_an_odd_watchdog_period_is_refused(tmp_path: Path) -> None:
+    os.environ["WATCHDOG_EVERY_S"] = "45"
+    try:
+        r = _script(tmp_path, FILE_CRONTAB, "cron")
+    finally:
+        del os.environ["WATCHDOG_EVERY_S"]
+    assert r.returncode != 0
+    assert "use 60, 30, 20, 15 or 10" in r.stderr
+
+
 def test_down_with_no_crontab_at_all_is_fine(tmp_path: Path) -> None:
     assert _script(tmp_path, FILE_CRONTAB, "down").returncode == 0
 
