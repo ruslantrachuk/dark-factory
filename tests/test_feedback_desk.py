@@ -332,5 +332,39 @@ class StatusTest(DeskCase):
         self.assertEqual(self.desk("status", TMUX=other, TMUX_PANE="%0").returncode, 0)
 
 
+class PlaceholderCheckTest(DeskCase):
+    """`check` looks for unfilled settings; the template's own comments mention <project> and must not count."""
+
+    FILLED = {
+        "On-call <project>": "On-call shop",
+        "<pfx>": "shop",
+        "<abs path to the main checkout>": "/srv/shop",
+        "<dev session name>": "shop dev",
+        "<group id>": "-1001",
+    }
+
+    def fill(self, skip: str = "") -> None:
+        cfg = self.root / ".claude/feedback-desk/config.env"
+        lines = []
+        for line in cfg.read_text().splitlines():
+            if not line.lstrip().startswith("#"):
+                for placeholder, value in self.FILLED.items():
+                    if placeholder != skip:
+                        line = line.replace(placeholder, value)
+            lines.append(line)
+        cfg.write_text("\n".join(lines) + "\n")
+
+    def test_filled_settings_pass_although_comments_mention_placeholders(self) -> None:
+        cfg = self.root / ".claude/feedback-desk/config.env"
+        self.assertIn("<project>", "".join(x for x in cfg.read_text().splitlines(True) if x.lstrip().startswith("#")))
+        self.fill()
+        self.assertNotIn("placeholders", self.desk("check").stdout + self.desk("check").stderr)
+
+    def test_an_unfilled_setting_is_still_reported(self) -> None:
+        self.fill(skip="<group id>")
+        out = self.desk("check")
+        self.assertIn("placeholders <…> remain", out.stdout + out.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
