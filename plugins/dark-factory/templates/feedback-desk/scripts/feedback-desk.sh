@@ -63,9 +63,13 @@ is_up() {
 # Each check prints what to do; the exit code is the number of failed checks.
 check() {
   local bad=0
-  # Plugin tags in ROLE.md (<channel>, <b>) are not placeholders; look only for our own.
+  # Plugin tags in ROLE.md (<channel>, <b>) are not placeholders; look only for our own. Comments of config.env
+  # mention <project> as documentation, so only its settings are searched.
+  # (a here-string, not a pipe: grep -q exits early and pipefail would read the writer's SIGPIPE as "not found")
+  local settings
+  settings="$(grep -v '^[[:space:]]*#' "$here/.claude/feedback-desk/config.env"; cat "$ROLE_FILE")"
   if grep -qF -e '<project>' -e '<pfx>' -e '<owner>' -e '<abs path' -e '<dev session name>' \
-      -e '<group id>' -e '<who and in which role' "$here/.claude/feedback-desk/config.env" "$ROLE_FILE"; then
+      -e '<group id>' -e '<who and in which role' <<< "$settings"; then
     say "✗ placeholders <…> remain in config.env or ROLE.md — fill them in (feedback-desk skill, step 2)"; bad=$((bad + 1))
   fi
   if [ -z "${DESK_GROUP_ALLOW// /}" ] && [ "${DESK_GROUP_OPEN:-false}" != "true" ]; then
