@@ -234,26 +234,45 @@ valid_args() {  # <id> <message>
   [[ "$2" =~ ^[A-Za-z0-9._~:/?#@%=+,-]+$ ]] || { say "not a message link or id: \"$2\""; return 1; }
 }
 
+# gh_retry <command…>: GitHub answers a write with a passing error now and then ("Something went wrong while
+# executing your query"); three tries, DESK_GH_PAUSE seconds apart, before giving up.
+gh_retry() {
+  local try
+  for try in 1 2 3; do
+    "$DESK_GH" "$@" >/dev/null && return 0
+    [ "$try" = 3 ] || sleep "${DESK_GH_PAUSE:-3}"
+  done
+  return 1
+}
+
+# The mark is two writes, the label and the comment. Each is made only when it is missing, so a run that failed
+# half way is finished by running the same accept again.
 accept_pr() {
   local pr="${1:-}" sender="${2:-}" link="${3:-}"
   [[ "$pr" =~ ^[0-9]+$ ]] || fail "usage: $0 accept <PR number> <sender-id> <message-link-or-id>"
   valid_args "$sender" "$link" || exit 1
   is_owner "$sender" || fail "tg $sender is not in DESK_OWNER_IDS, the list of who accepts — nothing marked"
-  local info state labeled
+  local info state labeled commented
   cd "$DESK_WORKDIR" || fail "cannot enter $DESK_WORKDIR - nothing marked"
-  info="$("$DESK_GH" pr view "$pr" --json state,labels 2>/dev/null)" ||
+  info="$("$DESK_GH" pr view "$pr" --json state,labels,comments 2>/dev/null)" ||
     fail "cannot read PR #$pr — nothing marked"
-  read -r state labeled <<<"$(INFO="$info" python3 -c '
+  read -r state labeled commented <<<"$(INFO="$info" python3 -c '
 import json, os
 d = json.loads(os.environ["INFO"])
-print(d.get("state", ""), int(any(l.get("name") == "accepted" for l in d.get("labels") or [])))
+print(d.get("state", ""), int(any(l.get("name") == "accepted" for l in d.get("labels") or [])),
+      int(any((c.get("body") or "").startswith("accepted by tg ") for c in d.get("comments") or [])))
 ')" || fail "cannot read PR #$pr — nothing marked"
   [ "$state" = MERGED ] || fail "PR #$pr is not merged (state $state) — a feature is accepted on the dev stand, after the merge"
-  if [ "$labeled" = 1 ]; then say "PR #$pr is already accepted"; return 0; fi
-  "$DESK_GH" label create accepted --color 0e8a16 --description "accepted on the dev stand" --force >/dev/null 2>&1 || true
-  "$DESK_GH" pr edit "$pr" --add-label accepted >/dev/null &&
-    "$DESK_GH" pr comment "$pr" --body "accepted by tg $sender, $link" >/dev/null ||
-    fail "gh failed - PR #$pr may be half marked; look at it"
+  if [ "$labeled" = 1 ] && [ "$commented" = 1 ]; then say "PR #$pr is already accepted"; return 0; fi
+  if [ "$labeled" = 0 ]; then
+    "$DESK_GH" label create accepted --color 0e8a16 --description "accepted on the dev stand" --force >/dev/null 2>&1 || true
+    gh_retry pr edit "$pr" --add-label accepted ||
+      fail "gh failed three times on the label - PR #$pr is not marked; run the same accept again"
+  fi
+  if [ "$commented" = 0 ]; then
+    gh_retry pr comment "$pr" --body "accepted by tg $sender, $link" ||
+      fail "gh failed three times on the comment - PR #$pr has the label (the release counts it as accepted) but no comment; run the same accept again"
+  fi
   say "PR #$pr accepted by tg $sender"
 }
 
