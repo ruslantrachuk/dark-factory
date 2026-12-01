@@ -52,6 +52,7 @@ class DeskCase(unittest.TestCase):
             "DESK_WORKDIR": str(self.root),
             "DESK_STATE_DIR": str(self.root / "state"),
             "DESK_PLUGIN": "telegram@claude-plugins-official",
+            "DESK_GH_PAUSE": "0",
         }
 
     def tearDown(self) -> None:
@@ -61,12 +62,14 @@ class DeskCase(unittest.TestCase):
         return subprocess.run(["bash", str(self.root / "scripts/feedback-desk.sh"), *args],
                               env={**self.env, **env}, capture_output=True, text=True, cwd=self.root)
 
-    def pr(self, number: int, *, state: str = "MERGED", labels: tuple[str, ...] = (), requested: str | None = None) -> None:
+    def pr(self, number: int, *, state: str = "MERGED", labels: tuple[str, ...] = (), requested: str | None = None,
+           comments: tuple[str, ...] = ()) -> None:
         body = "## Done\nx\n"
         if requested is not None:
             body += f"\n## Requested by\n{requested}\n\n## Open questions\nnone\n"
         (self.root / f"pr-{number}.json").write_text(
-            json.dumps({"state": state, "labels": [{"name": n} for n in labels], "body": body}))
+            json.dumps({"state": state, "labels": [{"name": n} for n in labels], "body": body,
+                        "comments": [{"body": c} for c in comments]}))
 
     def gh_calls(self) -> list[str]:
         log = self.root / "gh.log"
@@ -180,13 +183,61 @@ class AcceptTest(DeskCase):
         self.assertFalse([c for c in self.gh_calls() if c.startswith(("pr edit", "pr comment"))])
 
     def test_already_accepted_is_a_noop(self) -> None:
-        self.pr(12, labels=("accepted",))
+        self.pr(12, labels=("accepted",), comments=(f"accepted by tg 2, {LINK}",))
 
         out = self.desk("accept", "12", "1", LINK)
 
         self.assertEqual(out.returncode, 0)
         self.assertIn("already accepted", out.stdout)
         self.assertFalse([c for c in self.gh_calls() if c.startswith(("pr edit", "pr comment"))])
+
+    def test_a_half_marked_pr_gets_only_the_missing_comment(self) -> None:
+        # GitHub failed after the label: the same accept again finishes the mark, without a second label call.
+        self.pr(12, labels=("accepted",), comments=("looks good",))
+
+        out = self.desk("accept", "12", "1", LINK)
+
+        self.assertEqual(out.returncode, 0, out.stdout)
+        writes = [c for c in self.gh_calls() if c.startswith(("pr edit", "pr comment"))]
+        self.assertEqual(writes, [f"pr comment 12 --body accepted by tg 1, {LINK}"])
+
+    def test_a_passing_github_error_is_retried(self) -> None:
+        self.pr(12)
+        flaky = self.root / "flaky-gh"
+        flaky.write_text(f"""#!/usr/bin/env bash
+echo "$*" >> {self.root}/gh.log
+[ "$1 $2" = "pr view" ] && {{ cat {self.root}/pr-12.json; exit 0; }}
+if [ "$1 $2" = "pr comment" ] && [ ! -e {self.root}/failed-once ]; then touch {self.root}/failed-once; exit 1; fi
+exit 0
+""")
+        flaky.chmod(0o755)
+        with open(self.root / ".claude/feedback-desk/config.env", "a") as f:
+            f.write(f'DESK_GH="{flaky}"\n')
+
+        out = self.desk("accept", "12", "1", LINK)
+
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertEqual(self.gh_calls().count(f"pr comment 12 --body accepted by tg 1, {LINK}"), 2)
+
+    def test_a_lasting_github_error_says_what_is_missing(self) -> None:
+        self.pr(12)
+        broken = self.root / "broken-gh"
+        broken.write_text(f"""#!/usr/bin/env bash
+echo "$*" >> {self.root}/gh.log
+[ "$1 $2" = "pr view" ] && {{ cat {self.root}/pr-12.json; exit 0; }}
+[ "$1 $2" = "pr comment" ] && exit 1
+exit 0
+""")
+        broken.chmod(0o755)
+        with open(self.root / ".claude/feedback-desk/config.env", "a") as f:
+            f.write(f'DESK_GH="{broken}"\n')
+
+        out = self.desk("accept", "12", "1", LINK)
+
+        self.assertEqual(out.returncode, 1)
+        self.assertEqual(self.gh_calls().count(f"pr comment 12 --body accepted by tg 1, {LINK}"), 3)
+        self.assertIn("has the label", out.stdout)
+        self.assertIn("run the same accept again", out.stdout)
 
     def test_malformed_arguments_are_refused(self) -> None:
         self.pr(12, requested="Vlad (tg 42)")
