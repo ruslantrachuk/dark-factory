@@ -36,6 +36,14 @@
 #
 # Fence level (.claude/fences.env, FENCE_LEVEL=solo|standard|team, default standard): at `team`
 # a GitHub approval is required (reviewDecision APPROVED); --skip-ci and merging without CI are refused.
+# The level is the stricter of origin's main branch and the working tree: a branch may raise it, never lower it.
+#
+# The rules that merge a change are the main branch's, not the branch's: when this copy of the script differs
+# from the one on origin's main branch, the main branch's copy runs instead (a change to this script binds once
+# merged). A PR that changes a fence file (FENCE_PATHS below) is merged only with the label `fence-change-accepted`,
+# the owner's yes to that change (the guard asks before an agent sets it, and denies it where nobody can answer):
+# the guard reads tool calls, and a fence file rewritten by a script would otherwise reach main through a merge
+# the agent runs itself.
 #
 # Transactionality = idempotency + resumability, not atomicity:
 # a merge on GitHub cannot be rolled back. So the contract is: the script is safe
@@ -56,6 +64,15 @@
 # Fill in on deployment: MAIN_BRANCH, MERGE_FLAG; REQUIRE_REVIEW and LOCAL_GATE_CMD if needed.
 
 set -euo pipefail
+
+# This script's own text and arguments, before the cd and the argument loop: compared with the main branch's copy below.
+# Run by `bash -c` (the main branch's copy, started by a branch's copy) the text is BASH_EXECUTION_STRING.
+if [ -n "${BASH_EXECUTION_STRING:-}" ]; then
+  own_script="${BASH_EXECUTION_STRING}"
+else
+  own_script="$(cat "${BASH_SOURCE[0]}")"
+fi
+orig_args=("$@")
 
 # Paths below (.claude/fences.env, .githooks/pre-push) are relative: running from a subdirectory
 # broke the transaction tail after the merge had already happened.
@@ -113,17 +130,42 @@ title="${positional[1]:-}"
 one_line() { printf '%s' "$1" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//'; }
 skip_ci="$(one_line "${skip_ci}")"
 
-# KEY from .claude/fences.env (KEY=value lines, # comments) — the fence level chosen at deployment.
+# The main branch's rules: fetch it, and run its copy of this script when this one differs (see the header).
+# --print-bd-id only reads the local queue and stays offline.
+if [ -z "${print_bd_id}" ]; then
+  git fetch -q --no-recurse-submodules origin "${MAIN_BRANCH}" \
+    || { echo "✗ cannot fetch origin/${MAIN_BRANCH}: the merge rules come from it — nothing done" >&2; exit 1; }
+  base_script="$(git show "origin/${MAIN_BRANCH}:scripts/merge-feature.sh" 2>/dev/null || true)"
+  if [ -n "${base_script}" ] && [ "${base_script}" != "${own_script}" ]; then
+    echo "→ this copy of scripts/merge-feature.sh differs from origin/${MAIN_BRANCH}'s — running that one (a change to the merge rules binds once merged)"
+    exec bash -c "${base_script}" scripts/merge-feature.sh ${orig_args[@]+"${orig_args[@]}"}
+  fi
+fi
+
+# KEY from fences.env text on stdin (KEY=value lines, # comments) — the fence level chosen at deployment.
 fence_value() {
-  [ -f .claude/fences.env ] || return 0
-  sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*[\"']\{0,1\}\([^\"'#[:space:]]*\).*/\1/p" .claude/fences.env | tail -n 1
+  sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*[\"']\{0,1\}\([^\"'#[:space:]]*\).*/\1/p" | tail -n 1
 }
-FENCE_LEVEL="$(fence_value FENCE_LEVEL)"
-FENCE_LEVEL="${FENCE_LEVEL:-standard}"
-case "${FENCE_LEVEL}" in
-  solo|standard|team) ;;
-  *) echo "✗ .claude/fences.env: unknown FENCE_LEVEL='${FENCE_LEVEL}' (solo|standard|team) — nothing done" >&2; exit 1 ;;
-esac
+level_rank() { case "$1" in solo) echo 0 ;; standard) echo 1 ;; team) echo 2 ;; *) echo -1 ;; esac; }
+# The working tree's level, and origin's main branch's (absent there — the file is not merged yet — the working tree's).
+work_level=""
+[ -f .claude/fences.env ] && work_level="$(fence_value FENCE_LEVEL < .claude/fences.env)"
+work_level="${work_level:-standard}"
+base_level="${work_level}"
+if base_env="$(git show "origin/${MAIN_BRANCH}:.claude/fences.env" 2>/dev/null)"; then
+  base_level="$(printf '%s\n' "${base_env}" | fence_value FENCE_LEVEL)"
+  base_level="${base_level:-standard}"
+fi
+for lvl in "${work_level}" "${base_level}"; do
+  if [ "$(level_rank "${lvl}")" -lt 0 ]; then
+    echo "✗ .claude/fences.env: unknown FENCE_LEVEL='${lvl}' (solo|standard|team) — nothing done" >&2; exit 1
+  fi
+done
+FENCE_LEVEL="${work_level}"
+if [ "$(level_rank "${base_level}")" -gt "$(level_rank "${work_level}")" ]; then
+  FENCE_LEVEL="${base_level}"
+  echo "ℹ️ fence level ${FENCE_LEVEL} from origin/${MAIN_BRANCH} (the working tree says ${work_level}; a lower level binds once merged)"
+fi
 require_review=0
 if [ "${REQUIRE_REVIEW}" = "1" ] || [ "${env_require_review}" = "1" ] || [ "${FENCE_LEVEL}" = "team" ]; then
   require_review=1
@@ -314,6 +356,53 @@ check_review() {
   echo "→ review: APPROVED"
 }
 
+# ── A change to the fences: the owner's yes, as a PR label ──
+FENCE_LABEL="fence-change-accepted"
+# The fence files (the guard's list): at solo only the fence level itself, at standard and team all of them.
+fence_path() {
+  case "$1" in
+    .claude/fences.env) return 0 ;;
+  esac
+  [ "${FENCE_LEVEL}" = "solo" ] && return 1
+  case "$1" in
+    .claude/settings*.json|.githooks/*|scripts/merge-feature.sh) return 0 ;;
+  esac
+  return 1
+}
+
+# Refuses a PR that changes a fence file unless it carries FENCE_LABEL. The files are the branch's changes since it
+# left origin's main branch; renames count as a delete and an add, so moving a fence file away is a change to it.
+check_fence_change() {
+  local changed path touched=() labels
+  if ! changed="$(git diff --name-only --no-renames "origin/${MAIN_BRANCH}...refs/heads/${branch}" 2>&1)"; then
+    echo "✗ cannot list the branch's changes against origin/${MAIN_BRANCH}: ${changed} — merge cancelled" >&2
+    exit 1
+  fi
+  while IFS= read -r path; do
+    [ -n "${path}" ] && fence_path "${path}" && touched+=("${path}")
+  done <<< "${changed}"
+  [ "${#touched[@]}" -gt 0 ] || return 0
+  if ! labels="$(gh pr view "${branch}" --json labels -q '.labels[].name' 2>&1)"; then
+    echo "✗ the PR changes fence files, and its labels could not be read: ${labels} — merge cancelled" >&2
+    exit 1
+  fi
+  if grep -qxF "${FENCE_LABEL}" <<< "${labels}"; then
+    echo "→ fence files changed, accepted by the owner (label ${FENCE_LABEL}): ${touched[*]}"
+    return 0
+  fi
+  # The label must exist for the owner to put it on; creating it decides nothing.
+  gh label create "${FENCE_LABEL}" --color b60205 --description "the owner accepted this change to the fences" \
+    --force </dev/null >/dev/null 2>&1 || true
+  cat >&2 <<EOF
+✗ This PR changes the fences — merge cancelled: ${touched[*]}
+  A change to the fences is the owner's decision, not the agent's. Ask the owner to read the diff of these files and,
+  if they agree, put the label on the PR (on GitHub, or by saying yes when the guard asks):
+    gh pr edit ${branch} --add-label ${FENCE_LABEL}
+  then re-run. Not meant to change them? Take them out of the branch.
+EOF
+  exit 1
+}
+
 # The local gate for --skip-ci and for a repository with no CI: the pre-push test command over the branch range, or LOCAL_GATE_CMD.
 run_local_gate() {
   if [ -n "${LOCAL_GATE_CMD}" ]; then
@@ -408,6 +497,7 @@ else
 
   echo "→ PR description: ${PR_SECTIONS[*]}"
   read_pr_body
+  check_fence_change
 
   # A draft cannot be merged: the script marks it ready.
   if [ "$(gh pr view "${branch}" --json isDraft -q .isDraft 2>/dev/null || true)" = "true" ]; then
@@ -511,6 +601,8 @@ if [ "${pr_state}" != "MERGED" ]; then
 
   # The description may have been edited while CI ran: read it again, it goes into the merge commit.
   read_pr_body
+  # The label may have been taken off while CI ran.
+  check_fence_change
   # A merge without CI goes on record before the merge: a loud PR comment and a trailer.
   trailers=""
   if [ -n "${skip_ci_set}" ]; then

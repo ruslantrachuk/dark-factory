@@ -53,7 +53,9 @@ Fence changes — asked at every level (see "Ask or deny" below):
 Acceptance and release decisions (module release-tag; every level), see "Release decisions" below:
   * a run of `scripts/release.sh` that tags (no `--publish`), `scripts/feedback-desk.sh release|accept`;
   * marking a feature accepted by hand: `gh pr|issue edit --add-label accepted`, `gh label create|edit|delete|clone`,
-    `gh pr|issue comment` with "accepted by" (or a body the guard cannot read), and the `gh api` equivalents.
+    `gh pr|issue comment` with "accepted by" (or a body the guard cannot read), and the `gh api` equivalents;
+  * accepting a change to the fences by hand: `gh pr edit --add-label fence-change-accepted` (and the `gh api`
+    equivalents), the label scripts/merge-feature.sh requires on a PR that changes a fence file.
 Added at `standard` (the default) and `team`:
   * `gh pr merge` (and the merge API) — merging goes through scripts/merge-feature.sh, which
     waits for green CI (and, at `team`, the PR's approval); `gh pr review --approve` (and the review API) — approvals are
@@ -375,12 +377,17 @@ ACCEPT_MARK = (
     "decision; Yes = you accept it",
     "Leave acceptance to the owner or the On-call (scripts/feedback-desk.sh accept).",
 )
+FENCE_MARK = (
+    "the label 'fence-change-accepted' lets merge-feature.sh merge a PR that changes the fences (.claude/fences.env, "
+    ".claude/settings*.json, .githooks/, scripts/merge-feature.sh); Yes = you have read that diff and accept it",
+    "Leave it to the owner: say which fence files the PR changes and why.",
+)
 ACCEPT_WRAPPER = (
     "scripts/feedback-desk.sh accept marks a feature accepted; Yes = you accept it",
     "Leave acceptance to the owner or the On-call.",
 )
 # Most restrictive first: a command with several decisions gets the first one found here.
-DECISIONS = (ACCEPT_MARK, RELEASE_MANUAL, RELEASE_OWNER, RELEASE_INCLUDE, RELEASE_SECURITY, RELEASE, ACCEPT_WRAPPER)
+DECISIONS = (FENCE_MARK, ACCEPT_MARK, RELEASE_MANUAL, RELEASE_OWNER, RELEASE_INCLUDE, RELEASE_SECURITY, RELEASE, ACCEPT_WRAPPER)
 # What the On-call may do through its wrapper (feedback-desk.sh checks the sender itself).
 ON_CALL_MAY = (RELEASE, RELEASE_INCLUDE, ACCEPT_WRAPPER)
 ON_CALL_ONLY = (
@@ -1261,7 +1268,7 @@ def _gh_api(args: list[Word]) -> tuple[tuple | None, bool]:
         if GH_REFS_API_RE.search(text):
             return GH_REFS, False
         if GH_LABEL_GRAPHQL_RE.search(text) or (GH_COMMENT_GRAPHQL_RE.search(text) and ACCEPTED_BY_RE.search(text)):
-            return ACCEPT_MARK, False
+            return (FENCE_MARK if FENCE_LABEL_RE.search(text) else ACCEPT_MARK), False
         if GH_MERGE_API_RE.search(text):
             return MERGE, True
         if GH_REVIEW_API_RE.search(text) and "APPROVE" in text:
@@ -1282,7 +1289,7 @@ def _gh_api(args: list[Word]) -> tuple[tuple | None, bool]:
     if GH_LABELS_API_RE.search(path) or re.search(r"/issues/[^/]+$", path):
         if unreadable or ACCEPTED_RE.search(text) or (GH_LABELS_API_RE.search(path) and method != "DELETE"
                                                       and "/issues/" in path):
-            return ACCEPT_MARK, False
+            return (FENCE_MARK if FENCE_LABEL_RE.search(text) else ACCEPT_MARK), False
     if GH_COMMENTS_API_RE.search(path) and (unreadable or ACCEPTED_BY_RE.search(text)):
         return ACCEPT_MARK, False
     if re.search(r"/pulls/[^/]+/merge$", path):
@@ -1293,6 +1300,7 @@ def _gh_api(args: list[Word]) -> tuple[tuple | None, bool]:
 
 
 ACCEPTED_RE = re.compile(r"accepted", re.I)
+FENCE_LABEL_RE = re.compile(r"fence-change-accepted", re.I)
 ACCEPTED_BY_RE = re.compile(r"accepted\s+by", re.I)
 GH_LABELS_API_RE = re.compile(r"/labels\b")
 GH_COMMENTS_API_RE = re.compile(r"/comments(?:/\d+)?$")
@@ -1329,7 +1337,10 @@ def check_gh_acceptance(pos: list[str], words: list[Word]) -> tuple | None:
     if pos[:1] == ["label"] and pos[1:2] in (["create"], ["edit"], ["delete"], ["clone"]):
         return ACCEPT_MARK
     if pos[:1] in (["pr"], ["issue"]) and pos[1:2] == ["edit"]:
-        for value in _flag_values(words, ("--add-label", "--remove-label")):
+        values = _flag_values(words, ("--add-label",))
+        if any(FENCE_LABEL_RE.search(_text(v)) for v in values):
+            return FENCE_MARK
+        for value in [*values, *_flag_values(words, ("--remove-label",))]:
             if value.dynamic or ACCEPTED_RE.search(_text(value)):
                 return ACCEPT_MARK
     if pos[:1] in (["pr"], ["issue"]) and pos[1:2] == ["comment"]:
