@@ -1299,6 +1299,30 @@ class ReleaseDecisionTest(unittest.TestCase):
                 with mock.patch.dict(os.environ, env):
                     self.assertEqual(self.decision(cmd)["permissionDecision"], "deny", (cmd, env))
 
+    FENCE_MARKS = (
+        "gh pr edit 12 --add-label fence-change-accepted",
+        "gh pr edit feat/x --add-label=ui,fence-change-accepted",
+        "gh api -X POST repos/o/r/issues/12/labels -f 'labels[]=fence-change-accepted'",
+        "gh api graphql -f query='mutation { addLabelsToLabelable(input: {labelIds: [\"fence-change-accepted\"]}) { clientMutationId } }'",
+    )
+
+    def test_fence_change_label_is_the_owners(self):
+        for cmd in self.FENCE_MARKS:
+            self.assertIs(check(cmd), guard.FENCE_MARK, cmd)
+            out = self.decision(cmd)
+            self.assertEqual(out["permissionDecision"], "ask", cmd)
+            self.assertIn("changes the fences", out["permissionDecisionReason"], cmd)
+            self.assertEqual(self.decision(cmd, agent_id="a1")["permissionDecision"], "deny", cmd)
+            with mock.patch.dict(os.environ, {"DF_UNATTENDED": "1"}):
+                self.assertEqual(self.decision(cmd)["permissionDecision"], "deny", cmd)
+            with mock.patch.dict(os.environ, {"DF_ROLE": "on-call", "DF_UNATTENDED": "1"}):
+                self.assertEqual(self.decision(cmd)["permissionDecision"], "deny", cmd)
+        # taking the label off only makes the merge stricter, and is still a hand-set mark
+        self.assertIs(check("gh pr edit 12 --remove-label fence-change-accepted"), guard.ACCEPT_MARK)
+        # with another mark in the same command, the fence one is named
+        self.assertIs(check("gh pr edit 12 --add-label accepted && gh pr edit 12 --add-label fence-change-accepted"),
+                      guard.FENCE_MARK)
+
     def test_on_call_allowance(self):
         with mock.patch.dict(os.environ, {"DF_ROLE": "on-call", "DF_UNATTENDED": "1"}):
             for cmd in ("scripts/feedback-desk.sh release", "scripts/feedback-desk.sh accept 12 5 https://t.me/c/1/2",
