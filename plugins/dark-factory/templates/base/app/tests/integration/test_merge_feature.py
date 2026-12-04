@@ -4,7 +4,8 @@ Covered: the PR description as the record (## Done / ## Decisions / ## Open ques
 when missing or empty, written into the merge commit), a draft PR made ready, closing the branch's
 task in the local execution queue after the merge (nothing committed), team mode
 (reviewDecision), the no-CI paths (--skip-ci, a repository without workflows) and finding the task
-to close from the branch name (tracker ID → external_ref; slug [+ phase] → labels).
+to close from the branch name (tracker ID → external_ref; slug [+ phase] → labels). The fence-change gate and
+the main branch's copy of the script are covered in tests/test_merge_feature.py of the dark-factory repository.
 """
 
 from __future__ import annotations
@@ -60,6 +61,7 @@ case "$1 $2" in
       *"--json number"*) echo "7" ;;
       *"--json headRefOid"*) echo "${GH_HEAD_OID:-}" ;;
       *"--json isDraft"*) echo "${GH_DRAFT:-false}" ;;
+      *"--json labels"*) echo "${GH_LABELS:-}" | tr ',' '\n' ;;
       *"--json body"*) cat "$(dirname "$0")/../pr-body" ;;
       *) if [ -n "${GH_NO_PR:-}" ]; then echo "no pull requests found for branch" >&2; exit 1; fi
          echo "${GH_PR_STATE:-OPEN}" ;;
@@ -173,6 +175,18 @@ def _merge_call(clone: Path) -> str:
     calls = _gh_calls(clone)
     assert "pr merge" in calls, calls
     return calls[calls.index("pr merge"):]
+
+
+# The label with which the owner accepts a PR that changes the fences (here: a branch that sets the fence level).
+FENCE_LABEL = "fence-change-accepted"
+
+
+def _commit_on_main(clone: Path, path: str, text: str) -> None:
+    """A change already on origin's main branch, made under the feature branch (which does not contain it)."""
+    _git(clone, "checkout", "-q", "main")
+    _commit_on_branch(clone, path, text)
+    _git(clone, "push", "-q", "origin", "main")
+    _git(clone, "checkout", "-q", BRANCH)
 
 
 def _commit_on_branch(clone: Path, path: str, text: str) -> None:
@@ -378,7 +392,7 @@ def test_team_mode_refuses_without_approval(feature_clone: Path, how: str) -> No
     else:
         env = {"MERGE_REQUIRE_REVIEW": "1"}
 
-    result = _run_merge(feature_clone, GH_REVIEW_DECISION="REVIEW_REQUIRED", **env)
+    result = _run_merge(feature_clone, GH_REVIEW_DECISION="REVIEW_REQUIRED", GH_LABELS=FENCE_LABEL, **env)
 
     assert result.returncode != 0
     assert "REVIEW_REQUIRED" in result.stderr
@@ -452,7 +466,7 @@ def test_no_workflows_merges_on_local_gate(feature_clone: Path, level: str) -> N
     _drop_workflows(feature_clone)
     _commit_on_branch(feature_clone, ".claude/fences.env", f"FENCE_LEVEL={level}\n")
 
-    result = _run_merge(feature_clone, GH_NO_CHECKS="1")
+    result = _run_merge(feature_clone, GH_NO_CHECKS="1", GH_LABELS=FENCE_LABEL)
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "local gate passed" in result.stdout
@@ -489,13 +503,11 @@ def test_no_workflows_refused_at_team_level(feature_clone: Path) -> None:
 
 
 def test_workflows_without_checks_still_wait(feature_clone: Path) -> None:
-    # Workflows exist but checks never appear — the usual wait, then an honest cancel.
+    # Workflows exist but checks never appear — the usual wait, then an honest cancel. The timeout is set on the
+    # main branch: its copy of the script is the one that runs.
     script = feature_clone / "scripts" / "merge-feature.sh"
-    script.write_text(
-        script.read_text(encoding="utf-8").replace("CHECKS_APPEAR_TIMEOUT=600", "CHECKS_APPEAR_TIMEOUT=0"),
-        encoding="utf-8",
-    )
-    _git(feature_clone, "commit", "-qam", "test: do not wait for checks")
+    _commit_on_main(feature_clone, "scripts/merge-feature.sh",
+                    script.read_text(encoding="utf-8").replace("CHECKS_APPEAR_TIMEOUT=600", "CHECKS_APPEAR_TIMEOUT=0"))
 
     result = _run_merge(feature_clone, GH_NO_CHECKS="1")
 
