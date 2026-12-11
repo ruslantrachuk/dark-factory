@@ -34,4 +34,4 @@ Spec: `proposal.md` and `design.md` in this directory. Each phase is its own PR.
     production cron lines (the monitor's watchdog) stay;
   - resume checks that the production watchdog writes again (a fresh log line), not only that its cron line exists;
   - the prod-monitor module's `status` does not count a commented-out cron line as installed.
-- [ ] **3. Pilot in one project**, when the owner says.
+- [x] **3. Pilot in one project**: two full pause → archive (`--db keep`) → resume cycles; database drop and restore covered by tests only.
