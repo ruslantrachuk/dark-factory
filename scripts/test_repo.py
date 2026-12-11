@@ -355,9 +355,10 @@ class PluginSkillsTest(unittest.TestCase):
         subjects = ["Merge pull request #156 from o/feat/join-announce",
                     "Merge pull request #161: verify review evidence",  # the subject edited at merge time
                     "Merge pull request #16",
-                    "Merge branch 'main' into feat/x", "Merge pull request #abc"]
-        found = [int(m.group(1)) for s in subjects if (m := release_notes.MERGE.match(s))]
-        self.assertEqual(found, [156, 161, 16])
+                    "feat: development paused (#171)",  # the merge took the pull request's title
+                    "Merge branch 'main' into feat/x", "Merge pull request #abc", "fix: see #12 later"]
+        found = [int(m.group(1) or m.group(2)) for s in subjects if (m := release_notes.MERGE.search(s))]
+        self.assertEqual(found, [156, 161, 16, 171])
 
     def test_release_notes_collect_the_upgrade_sections(self):
         sys.path.insert(0, str(ROOT / "scripts"))
