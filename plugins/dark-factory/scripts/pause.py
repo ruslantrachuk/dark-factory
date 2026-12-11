@@ -344,6 +344,17 @@ def pause(p: fleet.Project, apply: bool, routines: list[str] | None = None, stop
 
 # ---------- resume ----------
 
+def provision_as_server(p: fleet.Project, source: list[str] | None) -> int:
+    """Provision with the plugin the server runs (its link), not with this copy: the skill runs from the session's
+    plugin, which may be the older release a project is pinned to, and provision would move the whole server's link
+    and units to it."""
+    server = fleet.PLUGIN_LINK / "scripts/fleet.py"
+    if fleet.PLUGIN_LINK.exists() and fleet.PLUGIN_LINK.resolve() != fleet.PLUGIN and server.is_file():
+        print(f"provision with the server's plugin ({fleet.PLUGIN_LINK.resolve()})")
+        return subprocess.call([sys.executable, str(server), *(source or []), "provision", "--project", p.name])
+    return fleet.provision([p], dry=False, source=source)
+
+
 def resume(p: fleet.Project, apply: bool, source: list[str] | None = None) -> int:
     snap = fleet.paused(p)
     if not snap:
@@ -369,7 +380,14 @@ def resume(p: fleet.Project, apply: bool, source: list[str] | None = None) -> in
         return 0
     mark = mark_path(p)
     mark.rename(mark.with_suffix(".resumed"))  # provision reads the mark: it must be gone first; kept for the record
-    bad = fleet.provision([p], dry=False, source=source)
+    if snap.get("main_stand"):
+        # before provision: it enables the stand timer, whose first run would find the old "ok" state for the
+        # commit the checkout is on and leave the stand down. A state that is not "ok" makes the updater run
+        # stand-update.sh on that commit.
+        state = fleet.stand_state_file(p)
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps({"ok": False, "sha": "", "text": "resumed: the main stand starts"}))
+    bad = provision_as_server(p, source)
     s = p.path / SCRIPT
     if archived.get("db_dropped") and s.is_file():
         code, out = run_script(p, "restore", str(archived.get("db_dump")), timeout=1800)
@@ -381,10 +399,6 @@ def resume(p: fleet.Project, apply: bool, source: list[str] | None = None) -> in
         print(f"{'✓' if code == 0 else '✗'} {SCRIPT} start{'' if code == 0 else f' exited {code}: ' + fleet.last(out)}")
         bad |= code != 0
     if snap.get("main_stand"):
-        # the updater runs stand-update.sh only for a new commit: a state that is not "ok" makes it run on this one
-        state = fleet.stand_state_file(p)
-        state.parent.mkdir(parents=True, exist_ok=True)
-        state.write_text(json.dumps({"ok": False, "sha": "", "text": "resumed: the main stand starts"}))
         code = fleet.sh(["systemctl", "--user", "start", "--no-block", f"{p.sock}-stand.service"])[0]
         print(f"{'✓' if code == 0 else '✗'} main stand starting (journalctl --user -u {p.sock}-stand)")
         bad |= code != 0

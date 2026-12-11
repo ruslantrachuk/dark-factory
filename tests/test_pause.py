@@ -49,6 +49,7 @@ class Base(unittest.TestCase):
                       mock.patch.object(pause, "CGROUP", self.root / "cg"),
                       mock.patch.object(pause, "ARCHIVE_DIR", self.root / "archive"),
                       mock.patch.object(fleet, "FLEET_STATE", self.root / "state/fleet-watch.json"),
+                      mock.patch.object(fleet, "PLUGIN_LINK", self.root / "no-link"),  # never the server's
                       mock.patch.object(fleet, "UNIT_DIR", self.units),
                       mock.patch.object(fleet, "PAUSED_DIR", self.root / "paused"),
                       mock.patch.object(stand, "STATE", self.root / "stands"),
@@ -364,6 +365,24 @@ class CliTest(unittest.TestCase):
 
 
 
+class ResumeProvisionTest(Base):
+    def test_resume_provisions_with_the_servers_plugin_not_its_own(self):
+        server = self.root / "server-plugin"
+        (server / "scripts").mkdir(parents=True)
+        (server / "scripts/fleet.py").write_text("")
+        link = self.root / "link"
+        link.symlink_to(server)
+        self.run_pause(apply=True)
+        calls = []
+        with mock.patch.object(fleet, "PLUGIN_LINK", link), \
+                mock.patch.object(pause.subprocess, "call", lambda cmd: calls.append(cmd) or 0), \
+                mock.patch.object(fleet, "provision", lambda *a, **k: self.fail("own provision would move the link")), \
+                redirect_stdout(io.StringIO()):
+            pause.resume(self.p, True, ["--projects", "/p"])
+        self.assertEqual(calls[0][1:], [str(link / "scripts/fleet.py"), "--projects", "/p", "provision",
+                                        "--project", "Shop"])
+
+
 class MainStandAndCronTest(Base):
     CRON = ("0 3 * * * backup\n"
             "7 9 * * * cd {shop} && run-report\n"
@@ -381,8 +400,17 @@ class MainStandAndCronTest(Base):
         disable = sc.index(["systemctl", "--user", "disable", "--now", "df-shop-stand.timer"])
         self.assertLess(disable, sc.index(["systemctl", "--user", "kill", "df-shop-stand.service"]))
         self.assertTrue(fleet.paused(self.p)["main_stand"])
-        with redirect_stdout(io.StringIO()), mock.patch.object(fleet, "provision", lambda *a, **k: 0):
+        fleet.stand_state_file(self.p).parent.mkdir(parents=True, exist_ok=True)
+        fleet.stand_state_file(self.p).write_text(json.dumps({"ok": True, "sha": "abc"}))  # before the pause
+        seen = []
+
+        def provision(*a, **k):  # what the stand timer provision enables would read on its first run
+            seen.append(json.loads(fleet.stand_state_file(self.p).read_text()))
+            return 0
+
+        with redirect_stdout(io.StringIO()), mock.patch.object(fleet, "provision", provision):
             pause.resume(self.p, True)
+        self.assertFalse(seen[0]["ok"])
         self.assertIn(["systemctl", "--user", "start", "--no-block", "df-shop-stand.service"], self.systemctl())
         state = json.loads(fleet.stand_state_file(self.p).read_text())
         self.assertFalse(state["ok"])  # so the updater runs stand-update.sh on the commit it is already on
