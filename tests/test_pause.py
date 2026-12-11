@@ -16,13 +16,15 @@ import pause  # noqa: E402
 import stand  # noqa: E402
 
 
-def fake_proc(root: Path, pid: int, comm: str, cwd: Path, start: str = "777", cgroup: str = "0::/user.slice\n"):
+def fake_proc(root: Path, pid: int, comm: str, cwd: Path, start: str = "777", cgroup: str = "0::/user.slice\n",
+              env: dict | None = None):
     d = root / str(pid)
     d.mkdir(parents=True)
     (d / "comm").write_text(comm + "\n")
     (d / "cwd").symlink_to(cwd)
     (d / "stat").write_text(f"{pid} ({comm}) S " + " ".join(["0"] * 18) + f" {start} 0\n")
     (d / "cgroup").write_text(cgroup)
+    (d / "environ").write_bytes(b"".join(f"{k}={v}\0".encode() for k, v in (env or {"PATH": "/bin"}).items()))
 
 
 class Base(unittest.TestCase):
@@ -143,8 +145,15 @@ class InventoryTest(Base):
         fake_proc(self.proc, 103, "claude", self.root)  # another directory
         fake_proc(self.proc, 104, "claude", self.shop, cgroup="0::/user.slice/df-shop-session.service\n")
         fake_proc(self.proc, 105, "bash", self.shop)
+        # tmux put each pane in a scope of its own: the cgroup says nothing, the TMUX socket and DF_ROLE do
+        scope = "0::/user.slice/app.slice/tmux-spawn-1.scope\n"
+        fake_proc(self.proc, 106, "claude", wt, cgroup=scope, env={"TMUX": "/tmp/tmux-1000/df-shop,9,0"})
+        fake_proc(self.proc, 107, "claude", self.shop, cgroup=scope, env={"TMUX": "/tmp/tmux-1000/df-shop.rc,9,0"})
+        fake_proc(self.proc, 108, "claude", self.shop, cgroup=scope,
+                  env={"TMUX": "/tmp/tmux-1000/default,9,0", "DF_ROLE": "on-call"})  # the On-call, a shared server
+        fake_proc(self.proc, 109, "claude", self.shop, cgroup=scope, env={"TMUX": "/tmp/tmux-1000/default,9,0"})
         found = sorted(pr["pid"] for pr in pause.agent_processes(self.p))
-        self.assertEqual(found, [101, 102])
+        self.assertEqual(found, [101, 102, 109])
 
 
 class ApplyTest(Base):

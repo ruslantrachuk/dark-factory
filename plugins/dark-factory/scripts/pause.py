@@ -78,11 +78,32 @@ def own_cgroup(pid: int | str = "self") -> str:
         return ""
 
 
+def environ(pid: int | str) -> dict:
+    try:
+        raw = (PROC / str(pid) / "environ").read_bytes()
+    except OSError:
+        return {}
+    return dict(kv.split("=", 1) for kv in raw.decode(errors="replace").split("\0") if "=" in kv)
+
+
+def fleet_session(p: fleet.Project, pid: int | str) -> bool:
+    """A session the fleet runs for the project: in its units' cgroup, in one of its tmux servers (tmux may move
+    each pane into a scope of its own, so the cgroup alone misses them), or a role session such as the On-call
+    (DF_ROLE, whatever tmux server it shares). Those stop with their unit, or are production: never by pid."""
+    units = tuple(f"{p.sock}{s}" for s in ("-session.service", "-rc.service", "-desk.service"))
+    if any(u in own_cgroup(pid) for u in units):
+        return True
+    env = environ(pid)
+    if env.get("DF_ROLE"):
+        return True
+    sock = os.path.basename(env.get("TMUX", "").split(",", 1)[0])
+    return sock in (p.sock, f"{p.sock}.rc", p.jobs_sock)
+
+
 def agent_processes(p: fleet.Project) -> list[dict]:
     """Agent CLIs (Claude Code, Codex, Antigravity) whose working directory is in the project's checkout or its
-    worktrees, outside the project's own units (those stop with their unit). Recorded with their start time."""
+    worktrees, other than the fleet's own sessions (fleet_session). Recorded with their start time."""
     root = str(p.path)
-    units = tuple(f"{p.sock}{s}" for s in ("-session.service", "-rc.service", "-desk.service"))
     out = []
     for d in PROC.iterdir():
         if not d.name.isdigit():
@@ -94,7 +115,7 @@ def agent_processes(p: fleet.Project) -> list[dict]:
             continue
         if comm not in AGENTS or not (cwd == root or cwd.startswith(root + "/")):
             continue
-        if any(u in own_cgroup(d.name) for u in units):
+        if fleet_session(p, d.name):
             continue
         out.append({"pid": int(d.name), "start": proc_start(int(d.name)), "agent": AGENTS[comm], "cwd": cwd})
     return out
