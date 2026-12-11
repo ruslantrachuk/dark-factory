@@ -52,6 +52,7 @@ class DeskCase(unittest.TestCase):
             "DESK_WORKDIR": str(self.root),
             "DESK_STATE_DIR": str(self.root / "state"),
             "DESK_PLUGIN": "telegram@claude-plugins-official",
+            "DESK_GH_PAUSE": "0",
         }
 
     def tearDown(self) -> None:
@@ -61,12 +62,14 @@ class DeskCase(unittest.TestCase):
         return subprocess.run(["bash", str(self.root / "scripts/feedback-desk.sh"), *args],
                               env={**self.env, **env}, capture_output=True, text=True, cwd=self.root)
 
-    def pr(self, number: int, *, state: str = "MERGED", labels: tuple[str, ...] = (), requested: str | None = None) -> None:
+    def pr(self, number: int, *, state: str = "MERGED", labels: tuple[str, ...] = (), requested: str | None = None,
+           comments: tuple[str, ...] = ()) -> None:
         body = "## Done\nx\n"
         if requested is not None:
             body += f"\n## Requested by\n{requested}\n\n## Open questions\nnone\n"
         (self.root / f"pr-{number}.json").write_text(
-            json.dumps({"state": state, "labels": [{"name": n} for n in labels], "body": body}))
+            json.dumps({"state": state, "labels": [{"name": n} for n in labels], "body": body,
+                        "comments": [{"body": c} for c in comments]}))
 
     def gh_calls(self) -> list[str]:
         log = self.root / "gh.log"
@@ -180,13 +183,61 @@ class AcceptTest(DeskCase):
         self.assertFalse([c for c in self.gh_calls() if c.startswith(("pr edit", "pr comment"))])
 
     def test_already_accepted_is_a_noop(self) -> None:
-        self.pr(12, labels=("accepted",))
+        self.pr(12, labels=("accepted",), comments=(f"accepted by tg 2, {LINK}",))
 
         out = self.desk("accept", "12", "1", LINK)
 
         self.assertEqual(out.returncode, 0)
         self.assertIn("already accepted", out.stdout)
         self.assertFalse([c for c in self.gh_calls() if c.startswith(("pr edit", "pr comment"))])
+
+    def test_a_half_marked_pr_gets_only_the_missing_comment(self) -> None:
+        # GitHub failed after the label: the same accept again finishes the mark, without a second label call.
+        self.pr(12, labels=("accepted",), comments=("looks good",))
+
+        out = self.desk("accept", "12", "1", LINK)
+
+        self.assertEqual(out.returncode, 0, out.stdout)
+        writes = [c for c in self.gh_calls() if c.startswith(("pr edit", "pr comment"))]
+        self.assertEqual(writes, [f"pr comment 12 --body accepted by tg 1, {LINK}"])
+
+    def test_a_passing_github_error_is_retried(self) -> None:
+        self.pr(12)
+        flaky = self.root / "flaky-gh"
+        flaky.write_text(f"""#!/usr/bin/env bash
+echo "$*" >> {self.root}/gh.log
+[ "$1 $2" = "pr view" ] && {{ cat {self.root}/pr-12.json; exit 0; }}
+if [ "$1 $2" = "pr comment" ] && [ ! -e {self.root}/failed-once ]; then touch {self.root}/failed-once; exit 1; fi
+exit 0
+""")
+        flaky.chmod(0o755)
+        with open(self.root / ".claude/feedback-desk/config.env", "a") as f:
+            f.write(f'DESK_GH="{flaky}"\n')
+
+        out = self.desk("accept", "12", "1", LINK)
+
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertEqual(self.gh_calls().count(f"pr comment 12 --body accepted by tg 1, {LINK}"), 2)
+
+    def test_a_lasting_github_error_says_what_is_missing(self) -> None:
+        self.pr(12)
+        broken = self.root / "broken-gh"
+        broken.write_text(f"""#!/usr/bin/env bash
+echo "$*" >> {self.root}/gh.log
+[ "$1 $2" = "pr view" ] && {{ cat {self.root}/pr-12.json; exit 0; }}
+[ "$1 $2" = "pr comment" ] && exit 1
+exit 0
+""")
+        broken.chmod(0o755)
+        with open(self.root / ".claude/feedback-desk/config.env", "a") as f:
+            f.write(f'DESK_GH="{broken}"\n')
+
+        out = self.desk("accept", "12", "1", LINK)
+
+        self.assertEqual(out.returncode, 1)
+        self.assertEqual(self.gh_calls().count(f"pr comment 12 --body accepted by tg 1, {LINK}"), 3)
+        self.assertIn("has the label", out.stdout)
+        self.assertIn("run the same accept again", out.stdout)
 
     def test_malformed_arguments_are_refused(self) -> None:
         self.pr(12, requested="Vlad (tg 42)")
@@ -330,6 +381,50 @@ class StatusTest(DeskCase):
         self.session(str(self.root / "bin/claude"), "--name", "x")
         other = f"{self.root}/df-shop-socket,1,0"
         self.assertEqual(self.desk("status", TMUX=other, TMUX_PANE="%0").returncode, 0)
+
+
+class RoleTest(DeskCase):
+    """The session starts with ROLE.md plus the group's chat_id: a monitor event can come before any group message."""
+
+    def test_the_role_names_the_group_chat_id(self) -> None:
+        out = self.desk("role", DESK_GROUP_ID="-1001")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(out.stdout.startswith("role\n"))
+        self.assertIn("chat_id -1001", out.stdout)
+
+
+class PlaceholderCheckTest(DeskCase):
+    """`check` looks for unfilled settings; the template's own comments mention <project> and must not count."""
+
+    FILLED = {
+        "On-call <project>": "On-call shop",
+        "<pfx>": "shop",
+        "<abs path to the main checkout>": "/srv/shop",
+        "<dev session name>": "shop dev",
+        "<group id>": "-1001",
+    }
+
+    def fill(self, skip: str = "") -> None:
+        cfg = self.root / ".claude/feedback-desk/config.env"
+        lines = []
+        for line in cfg.read_text().splitlines():
+            if not line.lstrip().startswith("#"):
+                for placeholder, value in self.FILLED.items():
+                    if placeholder != skip:
+                        line = line.replace(placeholder, value)
+            lines.append(line)
+        cfg.write_text("\n".join(lines) + "\n")
+
+    def test_filled_settings_pass_although_comments_mention_placeholders(self) -> None:
+        cfg = self.root / ".claude/feedback-desk/config.env"
+        self.assertIn("<project>", "".join(x for x in cfg.read_text().splitlines(True) if x.lstrip().startswith("#")))
+        self.fill()
+        self.assertNotIn("placeholders", self.desk("check").stdout + self.desk("check").stderr)
+
+    def test_an_unfilled_setting_is_still_reported(self) -> None:
+        self.fill(skip="<group id>")
+        out = self.desk("check")
+        self.assertIn("placeholders <…> remain", out.stdout + out.stderr)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@
 #   scripts/feedback-desk.sh down     stop it
 #   scripts/feedback-desk.sh restart  stop and start (after editing the config or the role)
 #   scripts/feedback-desk.sh rules    the permission rules the session gets (what it may Read)
+#   scripts/feedback-desk.sh role     the role text the session starts with (ROLE.md and the group's chat_id)
 #   scripts/feedback-desk.sh deploy-allowed <from_id>
 #                                     exit 0 only if deploy from the chat is switched on and the id is listed
 #   scripts/feedback-desk.sh accept <PR> <sender-id> <message-link-or-id>
@@ -63,9 +64,13 @@ is_up() {
 # Each check prints what to do; the exit code is the number of failed checks.
 check() {
   local bad=0
-  # Plugin tags in ROLE.md (<channel>, <b>) are not placeholders; look only for our own.
+  # Plugin tags in ROLE.md (<channel>, <b>) are not placeholders; look only for our own. Comments of config.env
+  # mention <project> as documentation, so only its settings are searched.
+  # (a here-string, not a pipe: grep -q exits early and pipefail would read the writer's SIGPIPE as "not found")
+  local settings
+  settings="$(grep -v '^[[:space:]]*#' "$here/.claude/feedback-desk/config.env"; cat "$ROLE_FILE")"
   if grep -qF -e '<project>' -e '<pfx>' -e '<owner>' -e '<abs path' -e '<dev session name>' \
-      -e '<group id>' -e '<who and in which role' "$here/.claude/feedback-desk/config.env" "$ROLE_FILE"; then
+      -e '<group id>' -e '<who and in which role' <<< "$settings"; then
     say "✗ placeholders <…> remain in config.env or ROLE.md — fill them in (feedback-desk skill, step 2)"; bad=$((bad + 1))
   fi
   if [ -z "${DESK_GROUP_ALLOW// /}" ] && [ "${DESK_GROUP_OPEN:-false}" != "true" ]; then
@@ -229,26 +234,45 @@ valid_args() {  # <id> <message>
   [[ "$2" =~ ^[A-Za-z0-9._~:/?#@%=+,-]+$ ]] || { say "not a message link or id: \"$2\""; return 1; }
 }
 
+# gh_retry <command…>: GitHub answers a write with a passing error now and then ("Something went wrong while
+# executing your query"); three tries, DESK_GH_PAUSE seconds apart, before giving up.
+gh_retry() {
+  local try
+  for try in 1 2 3; do
+    "$DESK_GH" "$@" >/dev/null && return 0
+    [ "$try" = 3 ] || sleep "${DESK_GH_PAUSE:-3}"
+  done
+  return 1
+}
+
+# The mark is two writes, the label and the comment. Each is made only when it is missing, so a run that failed
+# half way is finished by running the same accept again.
 accept_pr() {
   local pr="${1:-}" sender="${2:-}" link="${3:-}"
   [[ "$pr" =~ ^[0-9]+$ ]] || fail "usage: $0 accept <PR number> <sender-id> <message-link-or-id>"
   valid_args "$sender" "$link" || exit 1
   is_owner "$sender" || fail "tg $sender is not in DESK_OWNER_IDS, the list of who accepts — nothing marked"
-  local info state labeled
+  local info state labeled commented
   cd "$DESK_WORKDIR" || fail "cannot enter $DESK_WORKDIR - nothing marked"
-  info="$("$DESK_GH" pr view "$pr" --json state,labels 2>/dev/null)" ||
+  info="$("$DESK_GH" pr view "$pr" --json state,labels,comments 2>/dev/null)" ||
     fail "cannot read PR #$pr — nothing marked"
-  read -r state labeled <<<"$(INFO="$info" python3 -c '
+  read -r state labeled commented <<<"$(INFO="$info" python3 -c '
 import json, os
 d = json.loads(os.environ["INFO"])
-print(d.get("state", ""), int(any(l.get("name") == "accepted" for l in d.get("labels") or [])))
+print(d.get("state", ""), int(any(l.get("name") == "accepted" for l in d.get("labels") or [])),
+      int(any((c.get("body") or "").startswith("accepted by tg ") for c in d.get("comments") or [])))
 ')" || fail "cannot read PR #$pr — nothing marked"
   [ "$state" = MERGED ] || fail "PR #$pr is not merged (state $state) — a feature is accepted on the dev stand, after the merge"
-  if [ "$labeled" = 1 ]; then say "PR #$pr is already accepted"; return 0; fi
-  "$DESK_GH" label create accepted --color 0e8a16 --description "accepted on the dev stand" --force >/dev/null 2>&1 || true
-  "$DESK_GH" pr edit "$pr" --add-label accepted >/dev/null &&
-    "$DESK_GH" pr comment "$pr" --body "accepted by tg $sender, $link" >/dev/null ||
-    fail "gh failed - PR #$pr may be half marked; look at it"
+  if [ "$labeled" = 1 ] && [ "$commented" = 1 ]; then say "PR #$pr is already accepted"; return 0; fi
+  if [ "$labeled" = 0 ]; then
+    "$DESK_GH" label create accepted --color 0e8a16 --description "accepted on the dev stand" --force >/dev/null 2>&1 || true
+    gh_retry pr edit "$pr" --add-label accepted ||
+      fail "gh failed three times on the label - PR #$pr is not marked; run the same accept again"
+  fi
+  if [ "$commented" = 0 ]; then
+    gh_retry pr comment "$pr" --body "accepted by tg $sender, $link" ||
+      fail "gh failed three times on the comment - PR #$pr has the label (the release counts it as accepted) but no comment; run the same accept again"
+  fi
   say "PR #$pr accepted by tg $sender"
 }
 
@@ -322,6 +346,15 @@ confirm_dev_channel() {  # <expected server:… names>
   say "did not see the development channel prompt for $* — check: tmux attach -t $DESK_TMUX"
 }
 
+# The role the session starts with: ROLE.md, then the group's chat_id. The plugin's reply tool needs a chat_id, and
+# the session otherwise learns it only from a group message — a monitor event or a development session's "send to
+# the group" that comes first after a start had nowhere to go. The id stays out of ROLE.md (kept in git).
+desk_role() {
+  cat "$ROLE_FILE"
+  [ -n "$DESK_GROUP_ID" ] && printf '\nThe group: chat_id %s. Post to it with reply and this chat_id; you need no earlier message from it.\n' "$DESK_GROUP_ID"
+  return 0
+}
+
 up() {
   # The desk unit and its watch timer both run `up` at boot: the second waits for the first, then sees it running.
   if command -v flock >/dev/null; then
@@ -344,6 +377,8 @@ up() {
     fi
   fi
   local deny; deny="$(desk_deny_rules)"
+  local role="$DESK_STATE_DIR/role.md"  # outside git: it carries the group's chat_id
+  mkdir -p "$DESK_STATE_DIR"; desk_role > "$role"
   [ -n "$deny" ] && disallowed=(--disallowedTools "$deny")
   # QUOTA_ROLE=desk: the quota guard (dark-factory plugin) never cuts off answering the client.
   # DF_UNATTENDED=1: nobody answers a permission dialog here, so the guard denies fence changes instead of asking.
@@ -356,7 +391,7 @@ up() {
     --tools "$DESK_TOOLS" --permission-mode "$DESK_PERMISSION_MODE" \
     --allowedTools "$(desk_allow_rules)" "${disallowed[@]}" \
     --channels "plugin:$DESK_PLUGIN" "${dev[@]}" \
-    --append-system-prompt-file "$ROLE_FILE" 9>&-  # the tmux server must not hold the start lock for its lifetime
+    --append-system-prompt-file "$role" 9>&-  # the tmux server must not hold the start lock for its lifetime
   [ ${#dev[@]} -gt 0 ] && confirm_dev_channel "${servers[@]}"
   for _ in $(seq 1 30); do is_up && break; sleep 1; done
   is_up || fail "did not start — check: tmux attach -t $DESK_TMUX"
@@ -374,8 +409,9 @@ case "${1:-status}" in
   down) down ;;
   restart) down; up ;;
   rules) echo "allow: $(desk_allow_rules)"; echo "deny:  $(desk_deny_rules)" ;;
+  role) desk_role ;;
   deploy-allowed) deploy_allowed "${2:-}" ;;
   accept) shift; accept_pr "$@" ;;
   release) shift; release_cmd "$@" ;;
-  *) echo "usage: $0 check|status|up|down|restart|rules|deploy-allowed <from_id>|accept <PR> <sender-id> <link>|release [--include-unaccepted <sender-id> <link>]" >&2; exit 2 ;;
+  *) echo "usage: $0 check|status|up|down|restart|rules|role|deploy-allowed <from_id>|accept <PR> <sender-id> <link>|release [--include-unaccepted <sender-id> <link>]" >&2; exit 2 ;;
 esac

@@ -4,6 +4,7 @@ Module mechanics (rules, when to wake the monitor, what to send to the group, ag
 Test the project rules from project.RULES with your own tests next to these, following the rules below.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -480,12 +481,47 @@ def test_status_names_where_the_last_event_went(tmp_path: Path) -> None:
     assert "  last delivery: direct at 2026-11-26T10:36:02+00:00" in out
 
 
+def test_status_does_not_count_a_commented_out_watchdog_line(tmp_path: Path) -> None:
+    mine = CRON_TAG_LINE.format(root=tmp_path / "pm")
+    (tmp_path / "cron.txt").write_text(f"#paused 2026-12-11 {mine}\n")
+    assert "✗ watchdog in cron" in _script(tmp_path, FILE_CRONTAB, "status").stdout
+    (tmp_path / "cron.txt").write_text(f"{mine}\n")
+    assert "✓ watchdog in cron" in _script(tmp_path, FILE_CRONTAB, "status").stdout
+
+
 def test_down_removes_only_our_line(tmp_path: Path) -> None:
     mine = CRON_TAG_LINE.format(root=tmp_path / "pm")
     (tmp_path / "cron.txt").write_text(f"0 3 * * * backup\n{mine}\n")
     r = _script(tmp_path, FILE_CRONTAB, "down")
     assert r.returncode == 0, r.stderr
     assert (tmp_path / "cron.txt").read_text() == "0 3 * * * backup\n"
+
+
+def test_watchdog_every_30s_is_two_cron_lines_half_a_minute_apart(tmp_path: Path) -> None:
+    r = _script(tmp_path, FILE_CRONTAB, "cron")
+    assert r.returncode == 0, r.stderr
+    assert len(r.stdout.splitlines()) == 1 and "sleep" not in r.stdout  # default: once a minute
+
+    os.environ["WATCHDOG_EVERY_S"] = "30"
+    try:
+        r = _script(tmp_path, FILE_CRONTAB, "cron")
+    finally:
+        del os.environ["WATCHDOG_EVERY_S"]
+    lines = r.stdout.splitlines()
+    assert r.returncode == 0, r.stderr
+    assert len(lines) == 2
+    assert lines[0].startswith("* * * * * PATH=") and lines[1].startswith("* * * * * sleep 30; PATH=")
+    assert all(line.endswith(f"# prod-monitor {tmp_path / 'pm'}") for line in lines)  # down removes both
+
+
+def test_an_odd_watchdog_period_is_refused(tmp_path: Path) -> None:
+    os.environ["WATCHDOG_EVERY_S"] = "45"
+    try:
+        r = _script(tmp_path, FILE_CRONTAB, "cron")
+    finally:
+        del os.environ["WATCHDOG_EVERY_S"]
+    assert r.returncode != 0
+    assert "use 60, 30, 20, 15 or 10" in r.stderr
 
 
 def test_down_with_no_crontab_at_all_is_fine(tmp_path: Path) -> None:
@@ -498,3 +534,86 @@ def test_a_failing_crontab_listing_never_overwrites_the_crontab(tmp_path: Path) 
     assert r.returncode != 0
     assert "permission denied" in r.stderr
     assert (tmp_path / "cron.txt").read_text() == "0 3 * * * backup\n"
+
+
+# --- a prod without a readable database: the project's own snapshot source (sources.py) ---
+
+
+def test_jsonl_since_counts_entries_in_the_window_and_skips_broken_lines(tmp_path: Path) -> None:
+    from prod_monitor.sources import jsonl_since, jsonl_tail
+
+    log = tmp_path / "errors.jsonl"
+    lines = [
+        json.dumps({"ts": (NOW - timedelta(minutes=30)).isoformat(), "id": "old"}),
+        "not json at all",
+        json.dumps({"ts": (NOW - timedelta(minutes=2)).isoformat(), "id": "a"}),
+        json.dumps({"ts": "2026-10-21T11:59:00Z", "id": "b"}),
+        json.dumps({"id": "no time"}),
+    ]
+    log.write_text("\n".join(lines) + "\n")
+    assert [e["id"] for e in jsonl_since(log, NOW, timedelta(minutes=5))] == ["a", "b"]
+    assert [e["id"] for e in jsonl_tail(log, 2)] == ["b", "no time"]
+    assert jsonl_since(tmp_path / "missing.jsonl", NOW, timedelta(minutes=5)) == []
+
+
+def test_collect_uses_the_project_snapshot_and_needs_no_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    from prod_monitor import checks
+
+    monkeypatch.setattr(checks.project, "RELEASE_WORKFLOW", None)
+    monkeypatch.setattr(checks.project, "snapshot", lambda now: {"errors_5m": 2}, raising=False)
+    monkeypatch.setattr(checks, "read_only_connection", lambda: pytest.fail("the database must not be read"))
+    s = checks.collect()
+    assert s.row == {"errors_5m": 2} and s.db_error is None
+    assert {a.key for a in evaluate(s, [count_at_least("errors_5m", 1, "errors", "errors: {v}")])} == {"errors"}
+
+
+def test_an_unreadable_snapshot_source_is_an_anomaly(monkeypatch: pytest.MonkeyPatch) -> None:
+    from prod_monitor import checks
+
+    def broken(now: datetime) -> dict:
+        raise PermissionError("log")
+
+    monkeypatch.setattr(checks.project, "RELEASE_WORKFLOW", None)
+    monkeypatch.setattr(checks.project, "snapshot", broken, raising=False)
+    assert _keys(checks.collect()) == {"db_unreachable"}
+
+
+def test_a_function_check_returns_its_rows_without_the_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("claude_agent_sdk")
+    import asyncio
+
+    from prod_monitor import monitor
+
+    monkeypatch.setattr(monitor.project, "CHECKS", {"recent_errors": lambda: [{"correlation_id": "c1"}]})
+    monkeypatch.setattr(monitor, "read_only_connection", lambda: pytest.fail("the database must not be read"))
+    out = json.loads(asyncio.run(monitor.db_check.handler({"name": "recent_errors"}))["content"][0]["text"])
+    assert out["rows"] == [{"correlation_id": "c1"}]
+
+
+def _install(tmp_path: Path, project_py: str) -> subprocess.CompletedProcess:
+    script = _repo_copy(tmp_path, None)
+    (script.parent / "project.py").write_text(project_py)
+    return subprocess.run(["bash", str(script), "install"], capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "PM_ROOT": str(tmp_path / "pm"),
+                               "PROD_MONITOR_CONFIG": str(tmp_path / "cfg"), "MONITOR_CHANNEL_PORT": "1",
+                               "HOME": str(tmp_path)})  # no ~/.bun in this HOME
+
+
+FILLED = '''PROJECT = "shop"  # name in monitor texts and in ~/.config/<project>
+PFX = "shp"  # short prefix: ~/<pfx>-monitor
+# Without a database: ERRORS_LOG = Path("~/.local/state/<project>/prod/errors.jsonl")
+def snapshot(now):
+    return {}
+'''
+
+
+def test_install_ignores_placeholders_in_the_comments_of_a_filled_project_py(tmp_path: Path) -> None:
+    r = _install(tmp_path, FILLED)
+    assert "placeholders" not in r.stdout + r.stderr
+    assert "no Bun" in r.stdout + r.stderr  # it went past the placeholder check to the next one
+
+
+def test_install_still_refuses_an_unfilled_value(tmp_path: Path) -> None:
+    r = _install(tmp_path, FILLED.replace('PFX = "shp"', 'PFX = "<pfx>"'))
+    assert r.returncode == 1
+    assert "placeholders <…> remain" in r.stdout + r.stderr

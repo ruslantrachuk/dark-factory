@@ -1,4 +1,5 @@
-"""Cheap prod checks without a model: a snapshot from the prod DB (read-only) and gh, rules from project.py.
+"""Cheap prod checks without a model: a snapshot from the prod DB (read-only) or the project's own source
+(`project.snapshot`, e.g. a local error log — sources.py) and gh, rules from project.py.
 
 The watchdog collects the snapshot once a minute; the decision is the pure function `evaluate`, so it can be tested.
 """
@@ -48,7 +49,7 @@ def evaluate(s: Snapshot, rules: list[Rule] | None = None) -> list[Anomaly]:
     if s.release_failed:
         found.append(Anomaly("release_failed", f"release failed: {s.release_failed}"))
     if s.db_error:
-        found.append(Anomaly("db_unreachable", f"prod DB is not responding: {s.db_error}"))
+        found.append(Anomaly("db_unreachable", f"prod data is not readable (DB or snapshot source): {s.db_error}"))
         return found  # DB rules are not evaluated without the DB
     for rule in project.RULES if rules is None else rules:
         if (text := rule.test(s.row, s.now)) is not None:
@@ -83,6 +84,12 @@ def last_failed_release(now: datetime) -> str | None:
 def collect() -> Snapshot:
     now = datetime.now(UTC)
     release = last_failed_release(now)
+    source = getattr(project, "snapshot", None)
+    if callable(source):  # a prod without a readable database: the project builds the row itself (sources.py)
+        try:
+            return Snapshot(now=now, row=dict(source(now)), release_failed=release)
+        except Exception as exc:  # an unreadable source is an anomaly in itself, as with the DB
+            return Snapshot(now, release_failed=release, db_error=type(exc).__name__)
     try:
         with read_only_connection() as conn:
             row = conn.execute(project.SNAPSHOT_SQL).fetchone()

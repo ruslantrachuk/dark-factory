@@ -32,7 +32,8 @@ Settings, from <project>/.claude/factory/session.env:
   VULN_AUTOFIX_MIN=critical|high|moderate|low
                                    the severity from which the factory fixes a finding itself (default critical); the
                                    fix raises a package to the version that closes its advisories at that level and up
-  VULN_FIX=off                     tell only, open no fix session
+  VULN_FIX=off                     tell only, open no fix session (--tell-only does the same for one run: the
+                                   janitor passes it while the project's development is paused)
   VULN_RELEASE=accept|now          after the merge: wait for acceptance on the dev stand (default), or ask the owner
                                    for a security release of the last release plus the fix
   SESSION_ARGS="--permission-mode …"   the fix session's permission mode, as for the development session
@@ -277,7 +278,7 @@ def message(project: Path, new: list[dict], prod_tag: str = "", fixing: bool = F
     groups = group(new)
     crit = sum(g["critical"] for g in groups)
     in_prod = sum(any(f["prod"] for f in g["items"]) for g in groups)
-    head = (f"{socket.gethostname()} · {project.name}: {len(new)} new "
+    head = (("urgent: " if crit else "") + f"{socket.gethostname()} · {project.name}: {len(new)} new "
             f"{'vulnerability' if len(new) == 1 else 'vulnerabilities'} in {len(groups)} "
             f"{'package' if len(groups) == 1 else 'packages'}"
             + (f" ({in_prod} in production)" if in_prod else "")
@@ -322,6 +323,14 @@ Report the outcome with the tell command from your rules."""
 FIX_MAX_AGE = 24 * 3600  # an interactive session stays open after its last step: older than this, it is done
 
 
+def age(stamp: str) -> float:
+    """Seconds since a state timestamp; 0 for one that does not parse (nothing to judge by)."""
+    try:
+        return time.time() - calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ"))
+    except (ValueError, OverflowError):
+        return 0
+
+
 def fix_running(slug: str, opened_at: str) -> bool:
     """A fix session is at work. One opened more than FIX_MAX_AGE ago is closed (its transcript stays in claude.ai),
     so a finished session does not block the next fix."""
@@ -331,11 +340,8 @@ def fix_running(slug: str, opened_at: str) -> bool:
     sock = ["-L", f"df-{slug}.jobs"]  # fleet.Project.jobs_sock
     if subprocess.run([tmux, *sock, "has-session", "-t", f"={FIX_TMUX}"], capture_output=True).returncode:
         return False
-    try:
-        age = time.time() - calendar.timegm(time.strptime(opened_at, "%Y-%m-%dT%H:%M:%SZ"))
-    except (ValueError, OverflowError):
-        age = FIX_MAX_AGE + 1  # opened by an older run or by hand: nothing says it is working
-    if age <= FIX_MAX_AGE:
+    # opened by an older run or by hand (no timestamp): nothing says it is working
+    if opened_at and age(opened_at) and age(opened_at) <= FIX_MAX_AGE:
         return True
     subprocess.run([tmux, *sock, "kill-session", "-t", f"={FIX_TMUX}"], capture_output=True)
     return False
@@ -393,10 +399,11 @@ def release_tag(project: Path) -> str:
     return max(tags, key=version_key) if tags else ""
 
 
-def check(project: Path, net=http_json, dry: bool = False) -> int:
+def check(project: Path, net=http_json, dry: bool = False, tell_only: bool = False) -> int:
     state = read_state(project)
     seen: dict = state.get("seen", {}) if isinstance(state.get("seen"), dict) else {}
     fixing: dict = state.get("fix", {}) if isinstance(state.get("fix"), dict) else {}
+    stalled: dict = state.get("stalled", {}) if isinstance(state.get("stalled"), dict) else {}  # told once each
     session = {"at": str(state.get("fix_session_at", ""))}  # when the fix session that may still run was opened
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
@@ -406,7 +413,7 @@ def check(project: Path, net=http_json, dry: bool = False) -> int:
             return 0
         f = state_file(project)
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(json.dumps({"seen": seen, "fix": fixing, "fix_session_at": session["at"],
+        f.write_text(json.dumps({"seen": seen, "fix": fixing, "stalled": stalled, "fix_session_at": session["at"],
                                  "latest": {"ok": ok, "text": text, "total": total, "critical": critical,
                                             "critical_main": on_main, "critical_prod": in_prod, "at": now}},
                                 ensure_ascii=False, indent=1))
@@ -444,7 +451,7 @@ def check(project: Path, net=http_json, dry: bool = False) -> int:
     # the fix session: critical findings on main (what the repository can change) not handed to one yet
     to_fix = [f for f in found if f["critical"] and f["main"] and finding_key(f) not in fixing]
     opened = False
-    if to_fix and not dry and conf.get("VULN_FIX", "").strip().lower() != "off":
+    if to_fix and not dry and not tell_only and conf.get("VULN_FIX", "").strip().lower() != "off":
         slug = fleet.load_projects([(project.name, str(project))])[0].slug
         if not fix_running(slug, session["at"]) and open_fix(project, to_fix, conf):
             opened = True
@@ -467,9 +474,19 @@ def check(project: Path, net=http_json, dry: bool = False) -> int:
     elif opened:
         notify(f"{socket.gethostname()} · {project.name}: fix session opened for "
                f"{', '.join(sorted({f['package'] for f in to_fix}))}")
+    # a critical finding handed to a fix session a day ago and still on main: the fix did not happen (the session
+    # stopped, waits for an answer nobody saw, or failed); told once, so the owner looks at it
+    late = sorted({f["package"] for f in found if f["critical"] and f["main"] and finding_key(f) not in stalled
+                   and age(fixing.get(finding_key(f), "")) > FIX_MAX_AGE})
+    if late and not dry:
+        if notify(f"urgent: {socket.gethostname()} · {project.name}: the security fix for {', '.join(late)} "
+                  f"gave no fix in a day — open its session (Security fix · {project.name}) in claude.ai, "
+                  f"or run /dark-factory:vulns in the project") == 0:
+            stalled.update({finding_key(f): now for f in found if f["package"] in late and f["critical"]})
     keys = {finding_key(f) for f in found}
     seen = {k: v for k, v in seen.items() if k in keys}  # fixed ones may come back
     fixing = {k: v for k, v in fixing.items() if k in keys}
+    stalled = {k: v for k, v in stalled.items() if k in keys}
     return save(not broken, summary, len(found), crit, crit_main, crit_prod)
 
 
@@ -482,11 +499,12 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("project", type=Path)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--tell-only", action="store_true", help="open no fix session (development paused)")
     a = ap.parse_args(argv)
     if not (a.project / ".git").exists():
         print(f"✗ {a.project} is not a git checkout", file=sys.stderr)
         return 2
-    return check(a.project.resolve(), dry=a.dry_run)
+    return check(a.project.resolve(), dry=a.dry_run, tell_only=a.tell_only)
 
 
 if __name__ == "__main__":

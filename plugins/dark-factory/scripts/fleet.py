@@ -89,6 +89,17 @@ nothing is provisioned: the sessions there are attended — started by hand and 
                                     worktree with changes, an unmerged worktree or branch quiet for 14 days) handed
                                     once to the project's development session; the queue review of every project
                                     with a bd store
+  fleet.py pause --project X [--apply] [--routines id,…] [--stop-session]
+                                    development paused (pause.py): what runs for the project, then with --apply
+                                    stop it all but production (On-call, prod monitor) and the development session
+                                    (kept to resume from; --stop-session stops it too) and leave the paused mark;
+                                    provision, status, the watch, the janitor and stand.py respect the mark
+  fleet.py resume --project X [--apply]
+                                    development resumed: the mark removed, the units provisioned, the database
+                                    restored if archive dropped it, pause.sh start, the main stand, the cron lines
+  fleet.py archive --project X [--apply] [--db dump|keep]
+                                    on a paused project, free disk: merged worktrees and branches, pause.sh archive,
+                                    the dev database dumped (checked) and dropped, or kept; the freed space shown
   fleet.py notify UNIT              one line to the owner: UNIT failed (used by df-notify@.service)
   fleet.py stand CHECKOUT [--retry] what df-<slug>-stand runs: update the dev stand to origin's default branch;
                                     --retry tries a commit whose update failed again
@@ -155,6 +166,8 @@ FLEET_ENV = Path(os.environ.get("FLEET_ENV", Path.home() / ".config/dark-factory
 # what the last `status --notify` saw failing, so the next one reports only changes
 FLEET_STATE = Path(os.environ.get("FLEET_STATE", Path.home() / ".local/state/dark-factory/fleet-watch.json"))
 JANITOR_STATE = FLEET_STATE.with_name("janitor.json")  # what each development session was already handed
+# A paused project's mark and snapshot (pause.py): <slug>.json. stand.py reads the same directory.
+PAUSED_DIR = Path(os.environ.get("DF_PAUSED_DIR", Path.home() / ".local/state/dark-factory/paused"))
 PREFIX = "df-"
 PLUGIN_ID = "dark-factory@dark-factory"
 DEV_WORKTREE = "dev-session"  # the development session's worktree: .claude/worktrees/<this>
@@ -323,6 +336,14 @@ class Project:
     @property
     def stand(self) -> Path:
         return self.path / "scripts/stand-update.sh"
+
+
+def paused(p: Project) -> dict | None:
+    """The project's pause snapshot while development is paused (pause.py), else None."""
+    try:
+        return json.loads((PAUSED_DIR / f"{p.slug}.json").read_text())
+    except (OSError, ValueError):
+        return None
 
 
 def slugify(text: str) -> str:
@@ -896,13 +917,17 @@ def units_for(p: Project, claude: str, tmux: str, channel: Path | None = None) -
     """Unit name → text. Raises SettingsError when the project's session.env is refused."""
     if p.settings_error:
         raise SettingsError(p.settings_error)
-    units = {f"{p.sock}-session.service": session_unit(p, claude, tmux, channel),
-             f"{p.sock}-rc.service": rc_unit(p, claude, tmux)}
+    snap = paused(p)  # a paused project keeps what serves production (the On-call) and, if kept, its session
+    dev = not snap
+    units = {f"{p.sock}-session.service": session_unit(p, claude, tmux, channel)} \
+        if dev or snap.get("session_kept") else {}
+    if dev:
+        units[f"{p.sock}-rc.service"] = rc_unit(p, claude, tmux)
     if p.desk.is_file():
         units[f"{p.sock}-desk.service"] = desk_unit(p)
         units[f"{p.sock}-desk-watch.service"] = desk_watch_service(p)
         units[f"{p.sock}-desk-watch.timer"] = desk_watch_timer(p)
-    if p.stand.is_file():
+    if p.stand.is_file() and dev:
         units[f"{p.sock}-stand.service"] = stand_service(p)
         units[f"{p.sock}-stand.timer"] = stand_timer(p)
     return units
@@ -1020,8 +1045,12 @@ def provision(projects: list[Project], dry: bool, source: list[str] | None = Non
                 target.write_text(text)
             if "[Install]" in text:  # the watch service is started by its timer, not enabled
                 names.append(unit)
-    if not names:
+    if not names and not any(paused(p) for p in projects):
         return 1
+    for p in projects:
+        if paused(p):
+            print(f"{p.name}: development paused — its remote control and stand units are not written "
+                  "(/dark-factory:resume)")
     try:
         env = read_env(FLEET_ENV)
     except SettingsError as e:
@@ -1757,7 +1786,7 @@ def hand_off(projects: list[Project], now: float) -> None:
         sent = {}
     claude = shutil.which("claude", path=unit_path())
     for p in projects:
-        if p.settings.get("JANITOR_HANDOFF", "").lower() in ("off", "0", "no", "false"):
+        if p.settings.get("JANITOR_HANDOFF", "").lower() in ("off", "0", "no", "false") or paused(p):
             continue
         items = leftovers(p, now)
         new = [i for i in items if i not in sent.get(p.slug, [])]
@@ -1781,12 +1810,14 @@ def janitor(projects: list[Project]) -> int:
     bad = gc(projects, apply=True)
     hand_off(projects, time.time())
     for p in projects:
-        if has_queue(p):
+        idle = paused(p) is not None  # development paused: no session opens in it; production findings still told
+        if has_queue(p) and not idle:
             print(f"{p.name}: queue review", flush=True)
             bad |= subprocess.call([sys.executable, str(PLUGIN / "scripts/triage.py"), str(p.path)], cwd=p.path) != 0
         if wants_vulns(p):
-            print(f"{p.name}: vulnerability check", flush=True)
-            bad |= subprocess.call([sys.executable, str(PLUGIN / "scripts/vulns.py"), str(p.path)], cwd=p.path) != 0
+            print(f"{p.name}: vulnerability check{' (paused: tell only)' if idle else ''}", flush=True)
+            cmd = [sys.executable, str(PLUGIN / "scripts/vulns.py"), str(p.path), *(["--tell-only"] if idle else [])]
+            bad |= subprocess.call(cmd, cwd=p.path) != 0
     return 1 if bad else 0
 
 
@@ -1802,6 +1833,8 @@ reads this session in claude.ai. Notices arrive as messages from another session
 - Show each notice to the owner as it is, then one line: the next action for it (the factory-status skill's table).
 - Questions: answer from `{fleet} status`, `systemctl --user status <unit>` and `journalctl --user -u <unit>`.
 - You change nothing yourself: name the command for the owner to run (a restart, `provision`, `gc`).
+- A notice that starts with `urgent:` (a critical vulnerability, a security fix that did not happen) also goes to the
+  owner's phone: send its first line with PushNotification. Other notices get no push.
 """
 DELIVER_PROMPT = """Call SendMessage exactly once: to the session named {name!r}, with the message below as its text,
 verbatim. If ListAgents lists no session of that name, send nothing. Then return sent=true if it was delivered.
@@ -1851,7 +1884,7 @@ def to_session(message: str, env: dict) -> bool:
     fleet = f"python3 {shlex.quote(str(PLUGIN_LINK / 'scripts/fleet.py'))}"
     start = [claude, "--name", name, "--remote-control", name, "--model", "claude-sonnet-5-5",
              "--permission-mode", "dontAsk",
-             "--allowedTools", "Read", f"Bash({fleet} status*)", "Bash(systemctl --user status *)",
+             "--allowedTools", "Read", "PushNotification", f"Bash({fleet} status*)", "Bash(systemctl --user status *)",
              "Bash(journalctl --user *)",
              "--disallowedTools", "Edit", "Write", "NotebookEdit",
              "--append-system-prompt", SESSION_RULES.format(fleet=fleet), notice]
@@ -1953,17 +1986,25 @@ def status(projects: list[Project], notify_owner: bool = False, stale_days: int 
         if not p.path.is_dir():
             line("checkout", (False, "missing"))
             continue
+        snap = paused(p)
         line("plugin", check_plugin(p))
-        line("Codex hooks", check_codex_hooks(p))
-        line("development session", check_session(p))
-        line("new sessions", check_rc(p))
+        if snap:  # its development units are stopped on purpose: no "down" for the watch to report
+            line("development", (True, f"paused since {snap.get('paused_at')} (/dark-factory:resume)"))
+            if snap.get("session_kept"):
+                line("development session", check_session(p))
+        else:
+            line("Codex hooks", check_codex_hooks(p))
+            line("development session", check_session(p))
+            line("new sessions", check_rc(p))
         line("On-call", check_desk(p))
         line("prod monitor", check_monitor(p, now))
-        line("dev stand", check_stand(p))
+        if not snap:
+            line("dev stand", check_stand(p))
         line("vulnerabilities", check_vulns(p))
-        line("queue", check_queue(p))
-        line("template", check_drift(p))
-        line("worktrees", check_worktrees(p, now, stale_days))
+        if not snap:
+            line("queue", check_queue(p))
+            line("template", check_drift(p))
+            line("worktrees", check_worktrees(p, now, stale_days))
         print()
     if notify_owner:
         # The watch timer reports by message, not by its exit code: a failed watch unit would page the owner for
@@ -2097,7 +2138,8 @@ def upgrade(projects: list[Project], tag: str, dry: bool, source: list[str], ask
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["projects", "provision", "unprovision", "status", "gc", "janitor", "notify",
-                                        "feed", "serve", "routines", "stand", "upgrade", "confirm-channel"])
+                                        "feed", "serve", "routines", "stand", "upgrade", "confirm-channel",
+                                        "pause", "resume", "archive"])
     ap.add_argument("unit", nargs="?", help="notify: the unit that failed; stand: the project's main checkout; "
                                             "upgrade: the release tag (v<N>)")
     ap.add_argument("--projects", type=Path, default=Path(os.environ.get(
@@ -2106,7 +2148,11 @@ def main(argv: list[str]) -> int:
                     default=Path(os.environ.get("FACTORY_REGISTRY", "registry.md")))
     ap.add_argument("--project")
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--apply", action="store_true", help="gc: really remove")
+    ap.add_argument("--apply", action="store_true",
+                    help="gc, archive: really remove; pause, resume: really stop or start")
+    ap.add_argument("--routines", default="", help="pause: ids of the project's cloud routines the skill disabled")
+    ap.add_argument("--stop-session", action="store_true", help="pause: stop the development session too")
+    ap.add_argument("--db", choices=["dump", "keep"], help="archive: dump and drop the dev database, or keep it")
     ap.add_argument("--notify", action="store_true", help="status: tell the owner what changed")
     ap.add_argument("--stale-days", type=int, default=STALE_DAYS)
     ap.add_argument("--retry", action="store_true", help="stand: try a commit whose update failed again")
@@ -2170,6 +2216,17 @@ def main(argv: list[str]) -> int:
         return unprovision(projects, a.dry_run)
     if a.command == "gc":
         return gc(projects, a.apply)
+    if a.command in ("pause", "resume", "archive"):
+        if not a.project or len(projects) != 1:
+            print(f"✗ {a.command} takes one project: --project <name>", file=sys.stderr)
+            return 2
+        import pause
+        if a.command == "pause":
+            return pause.pause(projects[0], a.apply, [r for r in a.routines.split(",") if r.strip()],
+                               a.stop_session)
+        if a.command == "archive":
+            return pause.archive(projects[0], a.apply, a.db)
+        return pause.resume(projects[0], a.apply, source)
     if a.command == "janitor":
         return janitor(projects)
     if a.command == "feed":

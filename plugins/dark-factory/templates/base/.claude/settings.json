@@ -11,6 +11,7 @@
   "enabledPlugins": {
     "dark-factory@dark-factory": true
   },
+  "disableSkillShellExecution": true,
   "permissions": {
     "deny": [
       "Read(~/.ssh/**)",

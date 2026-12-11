@@ -1032,6 +1032,8 @@ echo '{{"structured_output": {{"sent": {"true" if sent else "false"}}}}}'
         self.assertIn("df-shop-session.service failed", log)
         self.assertIn("dontAsk", log)
         self.assertNotIn("Bash(systemctl --user restart", log)  # it reads, the owner acts
+        self.assertIn("PushNotification", log)  # an urgent notice also reaches the phone
+        self.assertIn("urgent:", log)
         self.assertFalse((bin_ / "claude.args").exists())  # nothing to deliver to: no delivery run
 
     def test_a_running_factory_session_gets_the_notice_as_a_message(self):
