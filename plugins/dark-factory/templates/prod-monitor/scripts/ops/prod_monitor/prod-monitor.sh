@@ -144,7 +144,8 @@ status() {
   mark "code in $PM_HOME" "[ -f $PM_HOME/watchdog.py ]"
   mark "venv with SDK" "$PM_VENV/bin/python -c 'import claude_agent_sdk' 2>/dev/null"
   mark "subscription token ($PM_TOKEN_ENV)" "[ -f $PM_TOKEN_ENV ]"
-  mark "watchdog in cron" "crontab -l 2>/dev/null | grep -qF '$CRON_TAG'"
+  # a line commented out (by hand, or by a pause) is in the crontab but runs nothing
+  mark "watchdog in cron" "crontab -l 2>/dev/null | grep -v '^[[:space:]]*#' | grep -qF '$CRON_TAG'"
   mark "On-call agent alive" "$DESK status >/dev/null 2>&1"
   mark "owner accepted the monitor development channel (DESK_ACCEPT_DEV_CHANNEL=1)" accepts_channel
   mark "channel secret ($PM_CHANNEL_TOKEN, 0600)" "[ \"\$(stat -c %a $PM_CHANNEL_TOKEN 2>/dev/null)\" = 600 ]"
