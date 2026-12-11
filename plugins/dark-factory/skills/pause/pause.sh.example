@@ -1,0 +1,42 @@
+#!/bin/bash
+# scripts/pause.sh — the project's part of /dark-factory:pause, /dark-factory:resume and archive (fleet.py).
+# Copy to scripts/pause.sh and fill in for your stack. The tool already handles, without this script: the
+# development units, preview and temp stands, the main stand's processes (df-<slug>-stand.service), the project's
+# cron lines and other agent sessions. This script adds what only the project knows: its containers and database.
+# ARCHIVE_DIR (~/.local/share/dark-factory/archive/<slug>) is set for every step.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+DB_CONTAINER=shop-postgres          # the dev database's container
+DB_NAME=shop_dev
+DEV_CONTAINERS=(shop-postgres shop-redis)
+
+case "${1:-}" in
+  inventory)  # one line per item: "dev <text>", "prod <text>" (never stopped) or "db <name>" (archive asks)
+    for c in "${DEV_CONTAINERS[@]}"; do
+      [ "$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null)" = true ] && echo "dev container $c"
+    done
+    echo "db $DB_NAME (container $DB_CONTAINER)"
+    ;;
+  stop)  docker stop "${DEV_CONTAINERS[@]}" >/dev/null ;;
+  start) docker start "${DEV_CONTAINERS[@]}" >/dev/null ;;
+  archive)  # images and caches only; never the database (dump/drop do that, after the owner's answer)
+    docker image prune -f --filter "label=project=shop" >/dev/null
+    rm -rf .cache/build
+    ;;
+  dump)  # $2 = the file to write (.sql.gz); the tool checks it is not empty before it calls drop
+    docker start "$DB_CONTAINER" >/dev/null
+    docker exec "$DB_CONTAINER" pg_dump -U postgres "$DB_NAME" | gzip > "$2"
+    ;;
+  drop)
+    docker start "$DB_CONTAINER" >/dev/null
+    docker exec "$DB_CONTAINER" dropdb -U postgres "$DB_NAME"
+    docker stop "$DB_CONTAINER" >/dev/null
+    ;;
+  restore)  # $2 = the dump; called by resume before start
+    docker start "$DB_CONTAINER" >/dev/null
+    docker exec "$DB_CONTAINER" createdb -U postgres "$DB_NAME"
+    gunzip -c "$2" | docker exec -i "$DB_CONTAINER" psql -q -U postgres "$DB_NAME" >/dev/null
+    ;;
+  *) echo "usage: scripts/pause.sh inventory|stop|start|archive|dump FILE|drop|restore FILE" >&2; exit 2 ;;
+esac

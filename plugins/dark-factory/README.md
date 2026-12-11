@@ -42,6 +42,9 @@ not written instructions, keep the agent away from the decisions that belong to 
   the server steps listed for you in the PR.
 - **`/dark-factory:provision-server`**, **`/dark-factory:factory-status`** (`scripts/fleet.py`). Keep every project's
   sessions running on a Linux server across reboots, and show the state of all of them.
+- **`/dark-factory:pause`**, **`/dark-factory:resume`** (`scripts/pause.py`, `fleet.py pause|resume`). Development
+  paused: show what runs for a project, keep production (On-call, monitor) and the development session, stop the rest
+  after the owner's yes with a snapshot; resumed: bring it all back from the snapshot.
 - **`/dark-factory:join "<title>"`** (`scripts/broker.py`, `scripts/broker_mcp.py`). Brings the running session into the
   factory as a role of its project, from any machine and without a restart, and exchanges messages with the project's
   other roles through the role broker (`FLEET_BROKER=on`, the catalog `~/.config/dark-factory/roles.toml`). A message is

@@ -32,7 +32,8 @@ Settings, from <project>/.claude/factory/session.env:
   VULN_AUTOFIX_MIN=critical|high|moderate|low
                                    the severity from which the factory fixes a finding itself (default critical); the
                                    fix raises a package to the version that closes its advisories at that level and up
-  VULN_FIX=off                     tell only, open no fix session
+  VULN_FIX=off                     tell only, open no fix session (--tell-only does the same for one run: the
+                                   janitor passes it while the project's development is paused)
   VULN_RELEASE=accept|now          after the merge: wait for acceptance on the dev stand (default), or ask the owner
                                    for a security release of the last release plus the fix
   SESSION_ARGS="--permission-mode …"   the fix session's permission mode, as for the development session
@@ -398,7 +399,7 @@ def release_tag(project: Path) -> str:
     return max(tags, key=version_key) if tags else ""
 
 
-def check(project: Path, net=http_json, dry: bool = False) -> int:
+def check(project: Path, net=http_json, dry: bool = False, tell_only: bool = False) -> int:
     state = read_state(project)
     seen: dict = state.get("seen", {}) if isinstance(state.get("seen"), dict) else {}
     fixing: dict = state.get("fix", {}) if isinstance(state.get("fix"), dict) else {}
@@ -450,7 +451,7 @@ def check(project: Path, net=http_json, dry: bool = False) -> int:
     # the fix session: critical findings on main (what the repository can change) not handed to one yet
     to_fix = [f for f in found if f["critical"] and f["main"] and finding_key(f) not in fixing]
     opened = False
-    if to_fix and not dry and conf.get("VULN_FIX", "").strip().lower() != "off":
+    if to_fix and not dry and not tell_only and conf.get("VULN_FIX", "").strip().lower() != "off":
         slug = fleet.load_projects([(project.name, str(project))])[0].slug
         if not fix_running(slug, session["at"]) and open_fix(project, to_fix, conf):
             opened = True
@@ -498,11 +499,12 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("project", type=Path)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--tell-only", action="store_true", help="open no fix session (development paused)")
     a = ap.parse_args(argv)
     if not (a.project / ".git").exists():
         print(f"✗ {a.project} is not a git checkout", file=sys.stderr)
         return 2
-    return check(a.project.resolve(), dry=a.dry_run)
+    return check(a.project.resolve(), dry=a.dry_run, tell_only=a.tell_only)
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ The tool does the mechanics: an atomic port claim, a detached start in its own s
 stop by that record only (never a pattern), logs, the wait until it listens, removal of temp stands whose worktree is
 gone or that are older than STAND_TEMP_HOURS. Its state is one place per user, outside every worktree:
 ~/.local/state/dark-factory/stands/. Exit codes: 0 done; 3 no free port; 4 refused (another branch on the preview,
-the main stand's database, a main-stand command); 1 anything else.
+the main stand's database, a main-stand command, a project whose development is paused); 1 anything else.
 
 scripts/stand.sh <step> (the project's, from the worktree being served) holds the stack. Steps, all with
 STAND_KIND (temp|preview|main), STAND_CHECKOUT, STAND_PORT, STAND_DIR (a build directory of the tool's), STAND_URL:
@@ -32,6 +32,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -53,6 +54,8 @@ def temp_ports() -> list[int]:
 TEMP_HOURS = float(os.environ.get("STAND_TEMP_HOURS", "24"))
 WAIT = float(os.environ.get("STAND_WAIT", "60"))
 NO_PORT, REFUSED = 3, 4
+# a project whose development is paused (fleet.py pause) has <slug>.json here: no stand of it starts
+PAUSED = Path(os.environ.get("DF_PAUSED_DIR", Path.home() / ".local/state/dark-factory/paused"))
 
 
 class Stop(Exception):
@@ -219,7 +222,14 @@ def launch(path: Path, rec: dict, wt: Path, e: dict) -> dict:
 
 # ---------- temp ----------
 
+def refuse_paused(project: Path) -> None:
+    slug = re.sub(r"[^a-z0-9]+", "-", project.name.lower()).strip("-") or "project"  # fleet.py's slugify
+    if (PAUSED / f"{slug}.json").is_file():
+        raise Stop(f"development of {project.name} is paused: /dark-factory:resume first", REFUSED)
+
+
 def start_temp(wt: Path) -> int:
+    refuse_paused(main_checkout(wt))
     script(wt)
     sweep_temp()
     (STATE / "temp").mkdir(parents=True, exist_ok=True)
@@ -290,6 +300,7 @@ def preview_url(d: dict) -> str:
 
 def start_preview(wt: Path, take: bool) -> int:
     project = main_checkout(wt)
+    refuse_paused(project)
     d = decl(project, "preview")
     if not isinstance(d.get("port"), int):
         raise Stop(f"no preview in {project / STANDS_FILE}: add "
