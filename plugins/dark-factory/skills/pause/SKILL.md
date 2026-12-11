@@ -38,9 +38,23 @@ or a shell on the server.
 
 ## Archive (to save disk)
 
-Phase 2 of this change adds `fleet.py archive`. Until then, offer only `fleet.py gc --project <slug>`, which removes
-merged worktrees and branches as a dry run, then `--apply` after a yes. Never remove an unmerged branch or a
-database here.
+After the pause, offer the archive in the same conversation:
+
+1. Dry run: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/fleet.py" archive --project <slug>`. It lists the merged worktrees
+   and branches `gc` removes, the unmerged ones (listed only, never removed), what `pause.sh archive` removes, and
+   each database.
+2. Ask yes or no to the archive, and **for each database ask separately**: dump and drop it (the dump goes to
+   `~/.local/share/dark-factory/archive/<slug>/`, resume restores it) or keep it. There is no default for this answer.
+3. After the yes: `… archive --project <slug> --apply --db dump|keep`. The database is dropped only when its dump
+   exists and is not empty; the report shows the freed space.
+
+## What the tool covers by itself, and the project's script
+
+Without any project script it stops and later brings back the development units, the preview and temp stands, the
+main stand's processes (what runs in `df-<slug>-stand.service`), the project's cron lines (those naming its
+checkout; the production monitor's watchdog stays) and other agent sessions in its checkouts. Containers and the
+database need the project's `scripts/pause.sh`: when it is missing, offer to write it from
+`${CLAUDE_PLUGIN_ROOT}/skills/pause/pause.sh.example`, on a branch through the project's usual gate.
 
 ## Don'ts
 

@@ -8,12 +8,21 @@ it back later. Called through `fleet.py pause|resume --project X [--apply]`; the
                     preview and temp stands, `scripts/pause.sh stop`, the stand updater, the remote control, the
                     nightly jobs' tmux server, other agent processes in the project's checkouts, and the development
                     session last (from inside it: without blocking, after everything else)
-  resume --apply    the mark removed, `provision` of the project's units, `scripts/pause.sh start`; the report names
-                    the cloud routines to enable again and anything that did not come back
+  resume --apply    the mark removed, `provision` of the project's units, the database restored when archive
+                    dropped it, `scripts/pause.sh start`, the main stand started, the cron lines back; the report
+                    names the cloud routines to enable again, anything that did not come back and the monitor's state
+  archive           on a paused project, to free disk: merged worktrees and branches (gc), the stale unmerged ones
+                    listed only, `pause.sh archive` (the project's images and caches), and the dev database with
+                    --db dump (dumped, the dump checked non-empty, then dropped) or --db keep; the freed space shown
+
+Generic, without a project script: the main stand's processes (what runs in df-<slug>-stand.service's cgroup) stop
+and start again through that unit; the project's cron lines (those naming its checkout, not the production monitor's)
+are commented out with a "#df-paused <slug> " marker and restored by resume.
 
 Kept, never stopped: the On-call and its watch, the production monitor, whatever `pause.sh inventory` marks prod.
 The project's optional scripts/pause.sh <step> holds its stack: `inventory` prints one line per item, "dev <text>" or
-"prod <text>"; `stop` and `start` act on its dev-only processes (the main stand, its containers).
+"prod <text>" or "db <name>"; `stop` and `start` act on its dev-only processes (containers); `archive` removes its
+images and caches; `dump <file>`, `drop` and `restore <file>` handle the dev database (ARCHIVE_DIR is set for all).
 While the mark is there: provision writes no development units for the project, status and the watch show
 "paused" instead of a session that is down, the janitor opens no session in it, stand.py starts no stand of it.
 """
@@ -21,7 +30,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -34,6 +46,12 @@ DEV_SUFFIXES = ("-stand.timer", "-stand.service", "-rc.service")  # stopped in t
 KEPT_SUFFIXES = ("-desk.service", "-desk-watch.timer")
 AGENTS = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity", "antigravity": "Antigravity"}
 PROC = Path("/proc")
+CGROUP = Path("/sys/fs/cgroup")
+ARCHIVE_DIR = Path(os.environ.get("DF_ARCHIVE_DIR", Path.home() / ".local/share/dark-factory/archive"))
+
+
+def cron_mark(p: fleet.Project) -> str:
+    return f"#df-paused {p.slug} "
 
 
 # ---------- facts ----------
@@ -121,19 +139,67 @@ def agent_processes(p: fleet.Project) -> list[dict]:
     return out
 
 
-def script_lines(p: fleet.Project) -> tuple[list[str], list[str]] | None:
-    """(dev, prod) lines of `pause.sh inventory`; None without the script."""
-    s = p.path / SCRIPT
-    if not s.is_file():
+def main_stand_pids(p: fleet.Project) -> list[int]:
+    """The main stand's processes: stand-update.sh starts them from df-<slug>-stand.service, a oneshot with
+    KillMode=process, so they stay in its cgroup after the run."""
+    unit = f"{p.sock}-stand.service"
+    if not (fleet.UNIT_DIR / unit).exists():
+        return []
+    group = fleet.sh(["systemctl", "--user", "show", "-p", "ControlGroup", "--value", unit])[1].strip()
+    if not group:
+        return []
+    try:
+        return [int(x) for x in (CGROUP / group.lstrip("/") / "cgroup.procs").read_text().split()]
+    except (OSError, ValueError):
+        return []
+
+
+def run_script(p: fleet.Project, *args: str, timeout: int = 300) -> tuple[int, str]:
+    env = {**os.environ, "ARCHIVE_DIR": str(ARCHIVE_DIR / p.slug)}
+    try:
+        r = subprocess.run(["bash", str(p.path / SCRIPT), *args], cwd=p.path, capture_output=True, text=True,
+                           timeout=timeout, env=env)
+        return r.returncode, r.stdout + r.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, str(e)
+
+
+def script_lines(p: fleet.Project) -> dict | None:
+    """The dev, prod and db lines of `pause.sh inventory`; None without the script."""
+    if not (p.path / SCRIPT).is_file():
         return None
-    code, out = fleet.sh(["bash", str(s), "inventory"], cwd=p.path, timeout=60)
-    dev, prod = [], []
+    code, out = run_script(p, "inventory", timeout=60)
+    lines: dict = {"dev": [], "prod": [], "db": []}
     for ln in out.splitlines():
         tag, _, text = ln.strip().partition(" ")
-        (prod if tag == "prod" else dev if tag == "dev" else []).append(text.strip())
+        if tag in lines:
+            lines[tag].append(text.strip())
     if code != 0:
-        dev.append(f"(pause.sh inventory exited {code})")
-    return dev, prod
+        lines["dev"].append(f"(pause.sh inventory exited {code})")
+    return lines
+
+
+# ---------- cron ----------
+
+def read_crontab() -> str | None:
+    """The user's crontab; "" when there is none; None when `crontab -l` fails otherwise (then nothing is written)."""
+    if not shutil.which("crontab"):
+        return ""
+    r = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
+    if r.returncode == 0:
+        return r.stdout
+    return "" if "no crontab for" in r.stderr + r.stdout else None
+
+
+def write_crontab(text: str) -> bool:
+    return subprocess.run(["crontab", "-"], input=text, capture_output=True, text=True).returncode == 0
+
+
+def cron_lines(p: fleet.Project, text: str) -> list[str]:
+    """Active lines that name the project's checkout, except the production monitor's watchdog."""
+    path = re.compile(re.escape(str(p.path)) + r"(?=[/\s;'\"]|$)")
+    return [ln for ln in text.splitlines()
+            if ln.strip() and not ln.lstrip().startswith("#") and path.search(ln) and "# prod-monitor" not in ln]
 
 
 def inventory(p: fleet.Project, stop_session: bool = False) -> dict:
@@ -154,10 +220,15 @@ def inventory(p: fleet.Project, stop_session: bool = False) -> dict:
         stop.append({"kind": "jobs", "name": f"nightly jobs' sessions (tmux -L {p.jobs_sock})"})
     for pr in agent_processes(p):
         stop.append({"kind": "process", "name": f"{pr['agent']} pid {pr['pid']} in {pr['cwd']}", **pr})
+    pids = main_stand_pids(p)
+    if pids:
+        stop.append({"kind": "main_stand", "name": f"main stand ({len(pids)} processes of {p.sock}-stand.service)"})
+    for ln in cron_lines(p, read_crontab() or ""):
+        stop.append({"kind": "cron", "line": ln, "name": f"cron: {ln if len(ln) < 100 else ln[:97] + '...'}"})
     lines = script_lines(p)
     if lines:
-        stop += [{"kind": "script", "name": t} for t in lines[0]]
-        keep += [{"kind": "script", "name": t} for t in lines[1]]
+        stop += [{"kind": "script", "name": t} for t in lines["dev"]]
+        keep += [{"kind": "script", "name": t} for t in lines["prod"]]
     for s in KEPT_SUFFIXES:
         if unit_on(f"{p.sock}{s}"):
             keep.append({"kind": "unit", "name": f"{p.sock}{s}"})
@@ -166,7 +237,7 @@ def inventory(p: fleet.Project, stop_session: bool = False) -> dict:
     cannot = ["cloud sessions open in claude.ai on this project: close them there",
               "the project's recurring cloud routines: the skill disables them through the trigger API"]
     notes = [] if lines is not None else [
-        f"no {SCRIPT}: the main stand's processes and containers are not touched (write the script to cover them)"]
+        f"no {SCRIPT}: the project's containers and database are not touched (write the script to cover them)"]
     return {"stop": stop, "keep": keep, "cannot": cannot, "notes": notes}
 
 
@@ -222,7 +293,9 @@ def pause(p: fleet.Project, apply: bool, routines: list[str] | None = None, stop
             "units": [i["name"] for i in inv["stop"] if i["kind"] == "unit"],
             "stands": [{"kind": i["stand"], "branch": i.get("branch"), "worktree": i.get("worktree")} for i in inv["stop"] if i["kind"] == "stand"],
             "processes": [{k: i[k] for k in ("pid", "agent", "cwd")} for i in inv["stop"] if i["kind"] == "process"],
-            "routines": routines or [], "script": None, "session_kept": not stop_session}
+            "routines": routines or [], "script": None, "session_kept": not stop_session,
+            "main_stand": any(i["kind"] == "main_stand" for i in inv["stop"]),
+            "cron": [i["line"] for i in inv["stop"] if i["kind"] == "cron"]}
     write_mark(p, snap)  # first: a crash from here on leaves a mark resume can work from
     bad = 0
     print("\nStopping:")
@@ -232,13 +305,24 @@ def pause(p: fleet.Project, apply: bool, routines: list[str] | None = None, stop
             print(f"  ✓ {i['name']}")
     s = p.path / SCRIPT
     if s.is_file():
-        code, out = fleet.sh(["bash", str(s), "stop"], cwd=p.path, timeout=300)
+        code, out = run_script(p, "stop")
         snap["script"] = {"stop": code}
         print(f"  {'✓' if code == 0 else '✗'} {SCRIPT} stop{'' if code == 0 else f' exited {code}: ' + fleet.last(out)}")
         bad |= code != 0
     units = [u for u in snap["units"] if u != session]
     if units:
         bad |= fleet.run(["systemctl", "--user", "disable", "--now", *units], False)
+    if snap["main_stand"]:  # after its timer is off, so the updater does not start it again
+        code = fleet.sh(["systemctl", "--user", "kill", f"{p.sock}-stand.service"])[0]
+        print(f"  {'✓' if code == 0 else '✗'} main stand")
+        bad |= code != 0
+    if snap["cron"]:
+        text = read_crontab()
+        ours = set(snap["cron"])
+        ok = text is not None and write_crontab("".join(
+            (cron_mark(p) + ln if ln in ours else ln) + "\n" for ln in text.splitlines()))
+        print(f"  {'✓' if ok else '✗'} cron: {len(ours)} line(s) commented out with {cron_mark(p).strip()!r}")
+        bad |= not ok
     if any(i["kind"] == "jobs" for i in inv["stop"]):
         fleet.sh(["tmux", "-L", p.jobs_sock, "kill-server"])
         print("  ✓ nightly jobs' sessions")
@@ -268,8 +352,15 @@ def resume(p: fleet.Project, apply: bool, source: list[str] | None = None) -> in
     print(f"{p.name} — paused since {snap.get('paused_at')}; coming back:")
     for u in snap.get("units") or []:
         print(f"  - {u}")
+    archived = snap.get("archive") or {}
+    if archived.get("db_dropped"):
+        print(f"  - the database, from {archived.get('db_dump')}")
     if (p.path / SCRIPT).is_file():
         print(f"  - {SCRIPT} start")
+    if snap.get("main_stand"):
+        print("  - the main stand")
+    if snap.get("cron"):
+        print(f"  - {len(snap['cron'])} cron line(s)")
     for r in snap.get("routines") or []:
         print(f"  - cloud routine {r} (enable it again through the trigger API)")
     print("  Preview and temp stands are not started again: they are on request.")
@@ -280,14 +371,107 @@ def resume(p: fleet.Project, apply: bool, source: list[str] | None = None) -> in
     mark.rename(mark.with_suffix(".resumed"))  # provision reads the mark: it must be gone first; kept for the record
     bad = fleet.provision([p], dry=False, source=source)
     s = p.path / SCRIPT
+    if archived.get("db_dropped") and s.is_file():
+        code, out = run_script(p, "restore", str(archived.get("db_dump")), timeout=1800)
+        print(f"{'✓' if code == 0 else '✗'} database restored from {archived.get('db_dump')}"
+              + ("" if code == 0 else f": {SCRIPT} restore exited {code}: {fleet.last(out)} — the dump is kept"))
+        bad |= code != 0
     if s.is_file():
-        code, out = fleet.sh(["bash", str(s), "start"], cwd=p.path, timeout=600)
+        code, out = run_script(p, "start", timeout=600)
         print(f"{'✓' if code == 0 else '✗'} {SCRIPT} start{'' if code == 0 else f' exited {code}: ' + fleet.last(out)}")
         bad |= code != 0
+    if snap.get("main_stand"):
+        # the updater runs stand-update.sh only for a new commit: a state that is not "ok" makes it run on this one
+        state = fleet.stand_state_file(p)
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps({"ok": False, "sha": "", "text": "resumed: the main stand starts"}))
+        code = fleet.sh(["systemctl", "--user", "start", "--no-block", f"{p.sock}-stand.service"])[0]
+        print(f"{'✓' if code == 0 else '✗'} main stand starting (journalctl --user -u {p.sock}-stand)")
+        bad |= code != 0
+    text = read_crontab()
+    marker = cron_mark(p)
+    if text and marker in text:
+        ok = write_crontab("".join((ln[len(marker):] if ln.startswith(marker) else ln) + "\n"
+                                   for ln in text.splitlines()))
+        print(f"{'✓' if ok else '✗'} cron lines back")
+        bad |= not ok
     missing = [u for u in snap.get("units") or [] if not unit_on(u)]
     for u in missing:
         print(f"✗ {u} did not come back: systemctl --user status {u}")
+    monitor = fleet.check_monitor(p, time.time()) if p.monitor.is_file() else None
+    if monitor:
+        print(f"{'✓' if monitor[0] else '✗'} production monitor: {monitor[1]}")
     if snap.get("routines"):
         print("Enable again through the trigger API: " + ", ".join(snap["routines"]))
     print(f"\n{p.name}: development resumed." if not (bad or missing) else f"\n{p.name}: resumed with problems above.")
     return 1 if bad or missing else 0
+
+
+# ---------- archive ----------
+
+def du_mb(path: Path) -> int:
+    code, out = fleet.sh(["du", "-sm", str(path)], timeout=600)
+    try:
+        return int(out.split()[0]) if code == 0 else 0
+    except (IndexError, ValueError):
+        return 0
+
+
+def archive(p: fleet.Project, apply: bool, db: str | None = None) -> int:
+    """Free disk on a paused project. Nothing unmerged is removed; the database is dropped only after a dump that
+    exists and is not empty."""
+    snap = fleet.paused(p)
+    if not snap:
+        print(f"{p.name} is not paused: pause it first (/dark-factory:pause)")
+        return 2
+    lines = script_lines(p)
+    dbs = (lines or {}).get("db", [])
+    print(f"{p.name} — archive (paused since {snap.get('paused_at')})\n")
+    print("Merged worktrees and branches (gc):")
+    fleet.gc([p], apply=False)
+    left = fleet.leftovers(p, time.time())
+    if left:
+        print("Not removed, listed only (unmerged or with changes):")
+        print("\n".join(f"  - {x}" for x in left))
+    if lines is not None:
+        print(f"{SCRIPT} archive: the project's images and caches")
+    for name in dbs:
+        print(f"Database {name}: --db dump (dumped to {ARCHIVE_DIR / p.slug}, checked, then dropped) or --db keep")
+    if lines is None:
+        print(f"no {SCRIPT}: containers, images and the database are not touched")
+    if not apply:
+        print(f"\nDry run: nothing removed. Apply after the owner's yes: fleet.py archive --project {p.slug} --apply"
+              + (" --db dump|keep" if dbs else ""))
+        return 0
+    if dbs and db not in ("dump", "keep"):
+        print("\nThe project has a database: say --db dump or --db keep (the skill asks the owner)")
+        return 2
+    before, bad = du_mb(p.path), 0
+    print("\nArchiving:")
+    bad |= fleet.gc([p], apply=True)
+    rec: dict = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "db_dropped": False}
+    if lines is not None:
+        code, out = run_script(p, "archive", timeout=1800)
+        print(f"  {'✓' if code == 0 else '✗'} {SCRIPT} archive"
+              + ("" if code == 0 else f" exited {code}: {fleet.last(out)}"))
+        bad |= code != 0
+        if db == "dump" and dbs:
+            dump = ARCHIVE_DIR / p.slug / f"db-{time.strftime('%Y%m%d-%H%M%S')}.sql.gz"
+            dump.parent.mkdir(parents=True, exist_ok=True)
+            code, out = run_script(p, "dump", str(dump), timeout=1800)
+            size = dump.stat().st_size if dump.is_file() else 0
+            if code or not size:
+                print(f"  ✗ database dump failed ({fleet.last(out) or 'empty file'}): the database is NOT dropped")
+                bad = 1
+            else:
+                rec["db_dump"] = str(dump)
+                code, out = run_script(p, "drop", timeout=600)
+                rec["db_dropped"] = code == 0
+                print(f"  ✓ database dumped to {dump} ({size // 1024} KB)")
+                print("  ✓ database dropped" if code == 0 else f"  ✗ drop exited {code}: {fleet.last(out)}")
+                bad |= code != 0
+    rec["freed_mb"] = max(before - du_mb(p.path), 0)
+    print(f"  freed in the checkout: {rec['freed_mb']} MB (images and volumes are outside it)")
+    snap["archive"] = rec
+    write_mark(p, snap)
+    return 1 if bad else 0

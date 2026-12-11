@@ -17,7 +17,8 @@ description: Resume a paused project's development on this server — bring back
 3. **Ask the owner yes or no**, in one message with that list.
 4. **After the yes:**
    - Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/fleet.py" resume --project <slug> --apply`. It removes the mark first,
-     provisions the project's units from the current plugin, then runs `pause.sh start`.
+     provisions the project's units from the current plugin, restores the database if the archive dropped it, runs
+     `pause.sh start`, starts the main stand, uncomments the project's cron lines and checks the production monitor.
    - Enable each routine it names with RemoteTrigger (`update`, `enabled: true`).
 5. **Report** the output, then one line per `✗` with its next step (`systemctl --user status <unit>`,
    `journalctl --user -u <unit>`, the script's log). The main stand catches up with main on the updater's next

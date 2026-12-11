@@ -95,7 +95,11 @@ nothing is provisioned: the sessions there are attended — started by hand and 
                                     (kept to resume from; --stop-session stops it too) and leave the paused mark;
                                     provision, status, the watch, the janitor and stand.py respect the mark
   fleet.py resume --project X [--apply]
-                                    development resumed: the mark removed, the units provisioned, pause.sh start
+                                    development resumed: the mark removed, the units provisioned, the database
+                                    restored if archive dropped it, pause.sh start, the main stand, the cron lines
+  fleet.py archive --project X [--apply] [--db dump|keep]
+                                    on a paused project, free disk: merged worktrees and branches, pause.sh archive,
+                                    the dev database dumped (checked) and dropped, or kept; the freed space shown
   fleet.py notify UNIT              one line to the owner: UNIT failed (used by df-notify@.service)
   fleet.py stand CHECKOUT [--retry] what df-<slug>-stand runs: update the dev stand to origin's default branch;
                                     --retry tries a commit whose update failed again
@@ -2133,7 +2137,7 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["projects", "provision", "unprovision", "status", "gc", "janitor", "notify",
                                         "feed", "serve", "routines", "stand", "upgrade", "confirm-channel",
-                                        "pause", "resume"])
+                                        "pause", "resume", "archive"])
     ap.add_argument("unit", nargs="?", help="notify: the unit that failed; stand: the project's main checkout; "
                                             "upgrade: the release tag (v<N>)")
     ap.add_argument("--projects", type=Path, default=Path(os.environ.get(
@@ -2142,9 +2146,11 @@ def main(argv: list[str]) -> int:
                     default=Path(os.environ.get("FACTORY_REGISTRY", "registry.md")))
     ap.add_argument("--project")
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--apply", action="store_true", help="gc: really remove; pause, resume: really stop or start")
+    ap.add_argument("--apply", action="store_true",
+                    help="gc, archive: really remove; pause, resume: really stop or start")
     ap.add_argument("--routines", default="", help="pause: ids of the project's cloud routines the skill disabled")
     ap.add_argument("--stop-session", action="store_true", help="pause: stop the development session too")
+    ap.add_argument("--db", choices=["dump", "keep"], help="archive: dump and drop the dev database, or keep it")
     ap.add_argument("--notify", action="store_true", help="status: tell the owner what changed")
     ap.add_argument("--stale-days", type=int, default=STALE_DAYS)
     ap.add_argument("--retry", action="store_true", help="stand: try a commit whose update failed again")
@@ -2208,7 +2214,7 @@ def main(argv: list[str]) -> int:
         return unprovision(projects, a.dry_run)
     if a.command == "gc":
         return gc(projects, a.apply)
-    if a.command in ("pause", "resume"):
+    if a.command in ("pause", "resume", "archive"):
         if not a.project or len(projects) != 1:
             print(f"✗ {a.command} takes one project: --project <name>", file=sys.stderr)
             return 2
@@ -2216,6 +2222,8 @@ def main(argv: list[str]) -> int:
         if a.command == "pause":
             return pause.pause(projects[0], a.apply, [r for r in a.routines.split(",") if r.strip()],
                                a.stop_session)
+        if a.command == "archive":
+            return pause.archive(projects[0], a.apply, a.db)
         return pause.resume(projects[0], a.apply, source)
     if a.command == "janitor":
         return janitor(projects)

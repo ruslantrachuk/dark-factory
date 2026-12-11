@@ -42,7 +42,14 @@ class Base(unittest.TestCase):
         self.active = set()  # units that answer is-enabled/is-active
         self.static = set()  # units is-enabled calls "static" (exit 0): a service its timer starts
         self.jobs = False
-        for patch in (mock.patch.object(fleet, "UNIT_DIR", self.units),
+        self.crontab = ""  # the user's crontab as `crontab -l` prints it
+        self.stand_group = ""  # ControlGroup of df-shop-stand.service
+        for patch in (mock.patch.object(pause, "read_crontab", lambda: self.crontab),
+                      mock.patch.object(pause, "write_crontab", self.set_crontab),
+                      mock.patch.object(pause, "CGROUP", self.root / "cg"),
+                      mock.patch.object(pause, "ARCHIVE_DIR", self.root / "archive"),
+                      mock.patch.object(fleet, "FLEET_STATE", self.root / "state/fleet-watch.json"),
+                      mock.patch.object(fleet, "UNIT_DIR", self.units),
                       mock.patch.object(fleet, "PAUSED_DIR", self.root / "paused"),
                       mock.patch.object(stand, "STATE", self.root / "stands"),
                       mock.patch.object(stand, "PAUSED", self.root / "paused"),
@@ -57,6 +64,21 @@ class Base(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def set_crontab(self, text):
+        self.crontab = text
+        return True
+
+    def stand_procs(self, *pids):
+        """The main stand's processes, left in df-shop-stand.service's cgroup by its last run."""
+        self.stand_group = "/user.slice/app.slice/df-shop-stand.service"
+        d = self.root / "cg" / self.stand_group.lstrip("/")
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "cgroup.procs").write_text("".join(f"{p}\n" for p in pids))
+
+    def script(self, body):
+        s = self.shop / "scripts/pause.sh"
+        s.write_text("#!/bin/bash\n" + body)
+
     def cgroup(self, pid="self"):
         """This process's cgroup is the test's; another pid's is read from the fake /proc."""
         return self.own if pid == "self" else (self.proc / str(pid) / "cgroup").read_text()
@@ -69,6 +91,8 @@ class Base(unittest.TestCase):
             return (0, "enabled") if cmd[3] in self.active else (1, "disabled")
         if cmd[:2] == ["systemctl", "--user"] and cmd[2] == "is-active":
             return (0, "active") if cmd[3] in self.active else (3, "inactive")
+        if cmd[:3] == ["systemctl", "--user", "show"]:
+            return 0, self.stand_group if cmd[-1] == "df-shop-stand.service" else ""
         if cmd[0] == "tmux" and "has-session" in cmd:
             return (0, "") if self.jobs else (1, "")
         if cmd[0] == "bash":
@@ -94,7 +118,7 @@ class Base(unittest.TestCase):
         return code, out.getvalue()
 
     def systemctl(self):
-        return [c for c in self.calls if c[:2] == ["systemctl", "--user"] and c[2] not in ("is-enabled", "is-active")]
+        return [c for c in self.calls if c[:2] == ["systemctl", "--user"] and c[2] not in ("is-enabled", "is-active", "show")]
 
 
 class InventoryTest(Base):
@@ -337,6 +361,123 @@ class CliTest(unittest.TestCase):
             with mock.patch("sys.stderr", err):
                 self.assertEqual(fleet.main(["pause", "--projects", str(f)]), 2)
             self.assertIn("--project", err.getvalue())
+
+
+
+class MainStandAndCronTest(Base):
+    CRON = ("0 3 * * * backup\n"
+            "7 9 * * * cd {shop} && run-report\n"
+            "* * * * * watchdog # prod-monitor /pm\n"
+            "5 * * * * {shop}2/other\n")
+
+    def test_the_main_stand_stops_after_its_timer_and_starts_on_resume(self):
+        self.unit("-stand.timer")
+        (self.units / "df-shop-stand.service").write_text("[Unit]\n")
+        self.stand_procs(301, 302)
+        _, out = self.run_pause()
+        self.assertIn("main stand (2 processes of df-shop-stand.service)", out)
+        self.run_pause(apply=True)
+        sc = self.systemctl()
+        disable = sc.index(["systemctl", "--user", "disable", "--now", "df-shop-stand.timer"])
+        self.assertLess(disable, sc.index(["systemctl", "--user", "kill", "df-shop-stand.service"]))
+        self.assertTrue(fleet.paused(self.p)["main_stand"])
+        with redirect_stdout(io.StringIO()), mock.patch.object(fleet, "provision", lambda *a, **k: 0):
+            pause.resume(self.p, True)
+        self.assertIn(["systemctl", "--user", "start", "--no-block", "df-shop-stand.service"], self.systemctl())
+        state = json.loads(fleet.stand_state_file(self.p).read_text())
+        self.assertFalse(state["ok"])  # so the updater runs stand-update.sh on the commit it is already on
+
+    def test_the_project_cron_lines_are_commented_out_and_come_back(self):
+        self.crontab = self.CRON.format(shop=self.shop)
+        _, out = self.run_pause()
+        self.assertIn("cron: 7 9 * * * cd", out)
+        self.assertNotIn("backup", out)
+        self.assertNotIn("watchdog", out.split("Kept:")[0])  # the production monitor's line stays
+        self.assertNotIn("other", out)  # another checkout whose path starts the same
+        self.run_pause(apply=True)
+        self.assertIn(f"#df-paused shop 7 9 * * * cd {self.shop} && run-report", self.crontab)
+        self.assertIn("\n* * * * * watchdog # prod-monitor /pm\n", self.crontab)
+        self.assertIn("0 3 * * * backup", self.crontab)
+        with redirect_stdout(io.StringIO()), mock.patch.object(fleet, "provision", lambda *a, **k: 0):
+            pause.resume(self.p, True)
+        self.assertEqual(self.crontab, self.CRON.format(shop=self.shop))
+
+    def test_a_crontab_that_cannot_be_read_is_not_overwritten(self):
+        self.crontab = self.CRON.format(shop=self.shop)
+        self.run_pause()
+        written = []
+        with mock.patch.object(pause, "write_crontab", lambda t: written.append(t) or True):
+            inv = pause.inventory(self.p)
+            with mock.patch.object(pause, "read_crontab", lambda: None), \
+                    mock.patch.object(pause, "inventory", lambda *a: inv):
+                code, out = self.run_pause(apply=True)
+        self.assertEqual(written, [])
+        self.assertEqual(code, 1)
+        self.assertIn("✗ cron", out)
+
+
+class ArchiveTest(Base):
+    DB_SCRIPT = """case "$1" in
+  inventory) echo "dev containers shop-db"; echo "db shop_dev" ;;
+  archive) echo images gone ;;
+  dump) {dump} ;;
+  drop) touch "$ARCHIVE_DIR/dropped" ;;
+  restore) cp "$2" "$ARCHIVE_DIR/restored-from" ;;
+esac
+"""
+
+    def pause_it(self):
+        self.run_pause(apply=True)
+
+    def archive(self, apply=True, db=None):
+        with redirect_stdout(io.StringIO()) as out, mock.patch.object(fleet, "gc", lambda ps, apply: 0), \
+                mock.patch.object(fleet, "leftovers", lambda p, now: ["branch old: not merged"]):
+            code = pause.archive(self.p, apply, db)
+        return code, out.getvalue()
+
+    def test_archive_needs_a_paused_project(self):
+        code, out = self.archive()
+        self.assertEqual(code, 2)
+        self.assertIn("pause it first", out)
+
+    def test_unmerged_branches_are_listed_and_the_database_must_be_decided(self):
+        self.script(self.DB_SCRIPT.format(dump='echo data | gzip > "$2"'))
+        self.pause_it()
+        code, out = self.archive(apply=False)
+        self.assertIn("branch old: not merged", out)
+        self.assertIn("Database shop_dev", out)
+        code, out = self.archive(apply=True, db=None)
+        self.assertEqual(code, 2)  # no default for the database
+        self.assertFalse((self.root / "archive/shop/dropped").exists())
+
+    def test_the_database_is_dropped_only_after_a_non_empty_dump_and_resume_restores_it(self):
+        self.script(self.DB_SCRIPT.format(dump='echo data | gzip > "$2"'))
+        self.pause_it()
+        code, out = self.archive(db="dump")
+        self.assertEqual(code, 0, out)
+        self.assertTrue((self.root / "archive/shop/dropped").exists())
+        rec = fleet.paused(self.p)["archive"]
+        self.assertTrue(rec["db_dropped"])
+        with redirect_stdout(io.StringIO()) as out, mock.patch.object(fleet, "provision", lambda *a, **k: 0):
+            pause.resume(self.p, True)
+        self.assertIn("database restored", out.getvalue())
+        self.assertTrue((self.root / "archive/shop/restored-from").exists())
+
+    def test_an_empty_dump_leaves_the_database(self):
+        self.script(self.DB_SCRIPT.format(dump=': > "$2"'))
+        self.pause_it()
+        code, out = self.archive(db="dump")
+        self.assertEqual(code, 1)
+        self.assertIn("NOT dropped", out)
+        self.assertFalse((self.root / "archive/shop/dropped").exists())
+        self.assertFalse(fleet.paused(self.p)["archive"]["db_dropped"])
+
+    def test_keep_leaves_the_database(self):
+        self.script(self.DB_SCRIPT.format(dump='echo data | gzip > "$2"'))
+        self.pause_it()
+        code, out = self.archive(db="keep")
+        self.assertEqual(code, 0, out)
+        self.assertFalse((self.root / "archive/shop/dropped").exists())
 
 
 if __name__ == "__main__":

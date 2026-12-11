@@ -21,7 +21,7 @@ Spec: `proposal.md` and `design.md` in this directory. Each phase is its own PR.
   - resume provisions and clears the mark;
   - a reused pid is not stopped;
   - with no `pause.sh` the tool reports what it did not touch.
-- [ ] **2. Archive** (phase 2): `fleet.py archive --project X [--apply] [--db dump|keep]`, `pause.sh archive|restore`,
+- [x] **2. Archive** (phase 2): `fleet.py archive --project X [--apply] [--db dump|keep]`, `pause.sh archive|restore`,
   freed space shown, the database dumped and checked before the drop and restored by resume, and the base
   template's `pause.sh` skeleton.
 
@@ -29,7 +29,7 @@ Spec: `proposal.md` and `design.md` in this directory. Each phase is its own PR.
   - unmerged and unpushed branches are never removed;
   - the drop happens only after a non-empty dump;
   - resume restores the dump.
-- [ ] **2b. Cron and the production watchdog** (found on a live project):
+- [x] **2b. Cron and the production watchdog** (found on a live project):
   - the project's dev cron lines are paused by commenting them with a dated marker and restored by resume;
     production cron lines (the monitor's watchdog) stay;
   - resume checks that the production watchdog writes again (a fresh log line), not only that its cron line exists;
