@@ -53,6 +53,7 @@ python3 scripts/test_repo.py
 python3 tests/test_fleet.py
 python3 tests/test_fleet_feed.py
 python3 tests/test_stand.py
+python3 tests/test_pause.py
 python3 tests/test_feedback_desk.py
 python3 tests/test_triage.py
 

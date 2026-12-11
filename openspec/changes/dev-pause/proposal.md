@@ -22,16 +22,18 @@ Two skills and the commands under them.
 - **`/dark-factory:pause`** ("development paused"):
   1. **Shows** what runs for the project on this server and in the cloud, grouped as:
      - **will stop**:
-       - the development session and the remote control (with the sessions open from it);
+       - the remote control (with the sessions open from it);
        - the dev stand's updater and the main stand;
        - the preview and temp stands;
        - other agent sessions in the project's checkouts (Claude, Codex, Antigravity), by pid;
        - the nightly jobs' sessions;
        - the project's recurring cloud routines;
-     - **kept, production**:
+     - **kept**:
        - the On-call and its watch;
        - the production monitor;
        - whatever the project's `scripts/pause.sh inventory` marks as production;
+       - by default, the development session: idle it spends nothing, and it is where the owner says "resume" from
+         claude.ai. `--stop-session` stops it too;
      - **cannot stop from here**: cloud sessions open on claude.ai. They are listed when known.
   2. **Waits** for the owner's yes. Nothing stops before it.
   3. **Stops** it and writes a snapshot of what was running to `~/.local/state/dark-factory/paused/<slug>.json`.
@@ -80,15 +82,16 @@ Two skills and the commands under them.
 
 - WHEN the owner runs `/dark-factory:pause` THEN the agent shows the three groups and stops nothing until the owner
   says yes.
-- WHEN the project has an On-call and a production monitor THEN both are in "kept, production" and still run after
+- WHEN the project has an On-call and a production monitor THEN both are in "kept" and still run after
   the pause.
-- WHEN the pause is applied THEN the development session, remote control, stand updater, main stand (through
-  `pause.sh stop`), preview and temp stands are stopped, the snapshot lists each of them, and `fleet.py status`
-  shows the project as paused.
-- WHEN the pause runs from the project's own development session THEN that session stops last, after the snapshot
-  is written.
-- WHEN `fleet.py provision` runs for a paused project THEN it writes no session, rc or stand units, and keeps the
-  desk units.
+- WHEN the pause is applied THEN the remote control, stand updater, main stand (through `pause.sh stop`), preview and
+  temp stands are stopped, the snapshot lists each of them, and `fleet.py status` shows the project as paused.
+- WHEN the pause is applied without `--stop-session` THEN the development session keeps running and provision keeps
+  writing its unit.
+- WHEN the pause runs from the project's own development session with `--stop-session` THEN that session stops last,
+  after the snapshot is written.
+- WHEN `fleet.py provision` runs for a paused project THEN it writes no rc or stand units (nor the session unit when
+  it was stopped), and keeps the desk units.
 - WHEN the watch runs while a project is paused THEN it sends no "session down" notice for it.
 - WHEN the janitor runs while a project is paused THEN it opens no queue-review or fix session in it, and still
   reports a critical vulnerability.
@@ -101,6 +104,8 @@ Two skills and the commands under them.
 
 ## Decided with the owner
 
+- The development session is kept by default. On a live project whose session was stopped too, it could not be
+  brought back quickly from claude.ai. Stopping it is an option the skill asks about.
 - Production is never touched: the deployed service, the production monitor and the On-call.
 - The main stand (dev) is development: it stops.
 - Nothing stops or is deleted without the owner's yes. The database is always asked.

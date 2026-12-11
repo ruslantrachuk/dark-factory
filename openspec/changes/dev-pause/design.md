@@ -29,7 +29,8 @@ active ──pause --apply──▶ paused
         3. scripts/pause.sh stop (if present)
         4. systemctl --user disable --now: stand timer, stand service, rc, then the jobs tmux server
         5. other agent processes in the project's checkouts: SIGTERM by pid (recorded with their start time)
-        6. the session unit last; from inside it: `systemctl --user stop --no-block`
+        6. the session unit last, only with --stop-session (kept by default: snapshot "session_kept": true);
+           from inside it: `systemctl --user stop --no-block`
 paused ──archive --apply──▶ paused (snapshot.archive filled)
 paused ──resume --apply──▶ active
         1. fleet.py provision --project (units come back from the current plugin, not from the snapshot)
@@ -45,8 +46,8 @@ Preview and temp stands are not restarted: they are on request.
 
 | Reader | Behaviour when paused |
 |---|---|
-| `fleet.py provision` | skips the session, rc and stand units of the project and removes them if present; desk units stay |
-| `fleet.py status` / `--notify` | one line "paused since …"; no session/rc/stand checks, so no "down" notice |
+| `fleet.py provision` | skips the rc and stand units of the project, and the session unit unless kept; they stay on disk, disabled; desk units stay |
+| `fleet.py status` / `--notify` | one line "paused since …"; the session checked only when kept; no rc/stand checks, so no "down" notice |
 | `fleet.py janitor` | gc and leftovers hand-off skipped (no session to take them); queue review skipped; vulnerability check runs, with no fix session (as VULN_FIX=off) |
 | `fleet_feed.py` | `projects[].paused: {since, by}` (additive) |
 | `stand.py start` | refused for that project with a hint to resume, exit 4 |

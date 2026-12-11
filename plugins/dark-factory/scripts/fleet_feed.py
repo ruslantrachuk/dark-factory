@@ -774,7 +774,9 @@ def project_row(p, now: float, agents: int, busy_sessions: int | None, q: dict |
                        else None,
                        "session_url": oncall_session_url(p) if desk is not None else None},
             "watchdog": watchdog_column(monitor),
-            "stands": stands(p, now), "level": project_level(p), "template": project_template(p)}
+            "stands": stands(p, now), "level": project_level(p), "template": project_template(p),
+            "paused": ({"since": snap.get("paused_at"), "by": snap.get("by")}
+                       if (snap := fleet.paused(p)) else None)}
 
 
 def fast_facts(projects: list, now: float) -> tuple[dict | None, dict[Path, int], dict[Path, int] | None]:

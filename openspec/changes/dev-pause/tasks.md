@@ -2,7 +2,7 @@
 
 Spec: `proposal.md` and `design.md` in this directory. Each phase is its own PR.
 
-- [ ] **1. Pause and resume of sessions and stands** (path full, build mode session).
+- [x] **1. Pause and resume of sessions and stands** (path full, build mode session).
   - `fleet.py pause --project X [--apply]` and `fleet.py resume --project X [--apply]`;
   - the snapshot and the paused mark;
   - the mark read by provision, status, the watch, the janitor and the feed;
