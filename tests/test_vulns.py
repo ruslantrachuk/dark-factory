@@ -495,6 +495,30 @@ class FixSessionTest(unittest.TestCase):
         self.assertFalse((self.bin / "killed.log").exists())
         self.assertEqual(len(self.launches()), 1)
 
+    def test_a_critical_finding_is_an_urgent_notice_and_a_plain_one_is_not(self):
+        quiet(vulns.check, self.p, FakeNet())
+        self.assertTrue(self.sent[0].startswith("urgent: "))
+        other = Repo({"frontend/package-lock.json": PACKAGE_LOCK})
+        self.addCleanup(other.close)
+        quiet(vulns.check, other.path, FakeNet({("npm", "lodash", "4.17.15"): ["GHSA-high"]}))
+        self.assertFalse(self.sent[-1].startswith("urgent"))
+
+    def test_a_fix_that_did_not_happen_in_a_day_is_told_once(self):
+        net = FakeNet({("PyPI", "jinja2", "2.4.1"): ["GHSA-crit"]})
+        quiet(vulns.check, self.p, net)
+        quiet(vulns.check, self.p, net)  # the same day: nothing late yet
+        self.assertFalse(any("gave no fix" in s for s in self.sent))
+        state = vulns.read_state(self.p)
+        state["fix"] = {k: "2026-01-01T00:00:00Z" for k in state["fix"]}
+        vulns.state_file(self.p).write_text(json.dumps(state))
+        quiet(vulns.check, self.p, net)
+        late = [s for s in self.sent if "gave no fix" in s]
+        self.assertEqual(len(late), 1)
+        self.assertTrue(late[0].startswith("urgent: "))
+        self.assertIn("jinja2", late[0])
+        quiet(vulns.check, self.p, net)
+        self.assertEqual(len([s for s in self.sent if "gave no fix" in s]), 1)  # once
+
     def test_no_session_without_critical_or_when_off(self):
         quiet(vulns.check, self.p, FakeNet({("npm", "lodash", "4.17.15"): ["GHSA-high"]}))
         self.assertEqual(self.launches(), [])

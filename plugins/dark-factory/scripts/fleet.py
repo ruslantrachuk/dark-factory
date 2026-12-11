@@ -1802,6 +1802,8 @@ reads this session in claude.ai. Notices arrive as messages from another session
 - Show each notice to the owner as it is, then one line: the next action for it (the factory-status skill's table).
 - Questions: answer from `{fleet} status`, `systemctl --user status <unit>` and `journalctl --user -u <unit>`.
 - You change nothing yourself: name the command for the owner to run (a restart, `provision`, `gc`).
+- A notice that starts with `urgent:` (a critical vulnerability, a security fix that did not happen) also goes to the
+  owner's phone: send its first line with PushNotification. Other notices get no push.
 """
 DELIVER_PROMPT = """Call SendMessage exactly once: to the session named {name!r}, with the message below as its text,
 verbatim. If ListAgents lists no session of that name, send nothing. Then return sent=true if it was delivered.
@@ -1851,7 +1853,7 @@ def to_session(message: str, env: dict) -> bool:
     fleet = f"python3 {shlex.quote(str(PLUGIN_LINK / 'scripts/fleet.py'))}"
     start = [claude, "--name", name, "--remote-control", name, "--model", "claude-sonnet-5-5",
              "--permission-mode", "dontAsk",
-             "--allowedTools", "Read", f"Bash({fleet} status*)", "Bash(systemctl --user status *)",
+             "--allowedTools", "Read", "PushNotification", f"Bash({fleet} status*)", "Bash(systemctl --user status *)",
              "Bash(journalctl --user *)",
              "--disallowedTools", "Edit", "Write", "NotebookEdit",
              "--append-system-prompt", SESSION_RULES.format(fleet=fleet), notice]
