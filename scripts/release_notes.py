@@ -19,7 +19,9 @@ import re
 import subprocess
 import sys
 
-MERGE = re.compile(r"^Merge pull request #(\d+)(?!\d)")  # "#7 from <branch>" by default, "#7: <title>" when the subject was edited
+# "Merge pull request #7 from <branch>" by default, "#7: <title>" when the subject was edited, "<title> (#7)" when
+# the merge took the pull request's title as its subject.
+MERGE = re.compile(r"^Merge pull request #(\d+)(?!\d)|\(#(\d+)\)\s*$")
 HEADING = re.compile(r"^##\s+Upgrade\s*$", re.I | re.M)
 COMMENT = re.compile(r"<!--.*?(-->|\Z)", re.S)
 # zero-width and joiners, bidi embeddings, overrides and isolates, the word joiner family, the BOM, tag characters
@@ -69,7 +71,7 @@ def upgrade_section(body: str) -> str:
 def merged_prs(since: str, ref: str) -> list[int]:
     out = subprocess.run(["git", "log", "--merges", "--reverse", "--format=%s", f"{since}..{ref}"],
                          capture_output=True, text=True, check=True).stdout
-    return [int(m.group(1)) for line in out.splitlines() if (m := MERGE.match(line))]
+    return [int(m.group(1) or m.group(2)) for line in out.splitlines() if (m := MERGE.search(line))]
 
 
 def merged(since: str, ref: str) -> list[dict]:
