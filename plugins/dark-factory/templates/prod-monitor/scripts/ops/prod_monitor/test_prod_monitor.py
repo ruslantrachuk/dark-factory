@@ -481,6 +481,14 @@ def test_status_names_where_the_last_event_went(tmp_path: Path) -> None:
     assert "  last delivery: direct at 2026-11-26T10:36:02+00:00" in out
 
 
+def test_status_does_not_count_a_commented_out_watchdog_line(tmp_path: Path) -> None:
+    mine = CRON_TAG_LINE.format(root=tmp_path / "pm")
+    (tmp_path / "cron.txt").write_text(f"#paused 2026-12-11 {mine}\n")
+    assert "✗ watchdog in cron" in _script(tmp_path, FILE_CRONTAB, "status").stdout
+    (tmp_path / "cron.txt").write_text(f"{mine}\n")
+    assert "✓ watchdog in cron" in _script(tmp_path, FILE_CRONTAB, "status").stdout
+
+
 def test_down_removes_only_our_line(tmp_path: Path) -> None:
     mine = CRON_TAG_LINE.format(root=tmp_path / "pm")
     (tmp_path / "cron.txt").write_text(f"0 3 * * * backup\n{mine}\n")
