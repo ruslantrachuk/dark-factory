@@ -111,6 +111,13 @@ flowchart LR
 
   The cost: git runs in the sandbox too, so a `pull`, `checkout` or `merge` that changes one of these files fails
   half-way and has to be run unsandboxed (by the owner, or with a yes). Off by default for that reason.
+  **What reaches main is checked at the merge.** A fence file rewritten past the guard (by a script) still has to be
+  merged, and `merge-feature.sh` refuses a PR that changes one (at `solo` only `.claude/fences.env`) unless it carries
+  the label `fence-change-accepted`, which the guard asks the owner about before an agent sets it and denies where
+  nobody can answer. The rules come from origin's main branch, not from the branch: the main branch's copy of the
+  script runs, and the fence level is the stricter of the two. The limit: on the owner's own `gh` login a label set
+  through the API by a script is indistinguishable from the owner's; an agent with its own identity, and branch
+  protection, remain the real gate.
 - **A fence change rests on the owner reading the dialog.** The guard asks instead of denying when a human may be
   present; a yes given without reading the call is the weak point. The dialog shows the call and the guard's reason,
   and every ask is logged to `.claude/state/audit.jsonl`. A session nobody watches that is not marked unattended

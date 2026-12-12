@@ -39,6 +39,7 @@ jobs:
       - name: Plugin — guard, quota guard, solo kit, level, module install, canon block, fleet, status feed, stands, On-call acceptance, queue review (stdlib)
         run: |
           python3 tests/test_guard.py
+          python3 tests/test_merge_feature.py
           python3 tests/test_quota.py
           python3 tests/test_init_kit.py
           python3 tests/test_level.py

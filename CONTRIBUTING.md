@@ -26,6 +26,7 @@ Python 3.11+ with `pytest` (and the packages from the module's `requirements.txt
 # dark-factory plugin: guard, quota guard, solo kit scaffolding, level detection, module install, the canon block
 # in AGENTS.md (stdlib only)
 python3 tests/test_guard.py
+python3 tests/test_merge_feature.py
 python3 tests/test_quota.py
 python3 tests/test_init_kit.py
 python3 tests/test_level.py
