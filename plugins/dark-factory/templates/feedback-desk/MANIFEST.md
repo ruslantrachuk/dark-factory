@@ -124,8 +124,9 @@ does it while the agent copies and fills in files.
    those who may wake the agent.
 4. Log `gh` in as the OS user the On-call runs under (`gh auth login`; on a server that may not be your own user): the
    `accept` and `release` subcommands label and comment on PRs with it, and without it they fail.
-5. After the agent starts the session: DM the bot, take the code it answers with and run
-   `/telegram:access pair <code>` in the On-call tmux (`tmux attach -t <DESK_TMUX>`).
+
+The owners' numeric Telegram ids (`DESK_OWNER_IDS`) also let them reach the bot in DM: `up` writes them into the DM
+allowlist, and the bot stays silent to everyone else (`DESK_DM_POLICY=allowlist`). No pairing code is needed.
 
 **The agent:**
 
@@ -149,7 +150,7 @@ does it while the agent copies and fills in files.
    5-minute watch timer, which start the session; the project's checkout path is in
    `~/.config/dark-factory/projects`. Elsewhere: `scripts/feedback-desk.sh up` (attended: run it again after a
    restart). If the permission classifier rejects the launch, the owner runs the printed command.
-6. Status check: `scripts/feedback-desk.sh status`, and after the owner's pairing a test message — the agent sends
+6. Status check: `scripts/feedback-desk.sh status`, and a test message — the agent sends
    `send to the group: connection check` to the On-call session (SendMessage to `DESK_NAME`) and asks the owner to
    write a line in the group: the On-call answers "got it" and the development session receives the forward.
 7. Reports: the PR description of the setup, and the factory registry row (the "Modules" column) if the project has one.

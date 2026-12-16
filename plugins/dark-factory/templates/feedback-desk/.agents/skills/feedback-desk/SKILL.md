@@ -41,21 +41,24 @@ Module files:
 - `.claude/feedback-desk/ROLE.md` — the On-call role; the session starts with it plus the group's chat_id (`feedback-desk.sh role`, written to `<plugin state>/role.md`)
 - `scripts/feedback-desk.sh check|status|up|down|restart` — startup, idempotent; `accept` and `release` — the On-call's acceptance subcommands
 
-What the human does and what the agent does: **the bot token, pairing, permissions and the decision "who is in the
+What the human does and what the agent does: **the bot token, DM access, permissions and the decision "who is in the
 group" belong to the owner only** (in their own terminal or in the On-call tmux). The agent prepares the config and the
 role, checks the environment and starts the session.
 
 ## A. Setup
 
-`/dark-factory:add on-call` does it: it lists the owner's steps first (the bot and token, the group, DM pairing),
+`/dark-factory:add on-call` does it: it lists the owner's steps first (the bot and token, the group, `gh` login),
 copies and fills in the module files, runs `check`, registers the units on a provisioned server and sends a test message
 to the group. The steps are in the module manifest's "Setup by /dark-factory:add on-call"; what stays here is what the development session needs at run time. Two reminders for whoever helps the owner
 by hand: the token goes into `$DESK_STATE_DIR/.env` (0600) written by the owner — the agent never sees, prints or moves
 it — and the bot must have **a single** `getUpdates` reader (stop any hand-written relay that used the token).
 With `DESK_PERMISSION_MODE=dontAsk` the On-call agent asks for no permissions: whatever is outside its allow rules is
-denied; if the owner switches to a prompting mode, the plugin sends the requests **only to the paired owner's DM**,
-never to the group. After pairing, `/telegram:access policy allowlist` plus `DESK_DM_POLICY=allowlist` in the config
-keeps `up` from bringing back `pairing` (do not answer strangers in DM with a code).
+denied; if the owner switches to a prompting mode, the plugin sends the requests **only to the DMs of the allowlist**
+(the owners, `DESK_OWNER_IDS`), never to the group. DMs are `DESK_DM_POLICY=allowlist` by default: `up` puts the
+owners' ids into the DM allowlist and the bot is silent to strangers — no pairing code, no `/telegram:access pair`
+(the On-call session cannot write `access.json` anyway). To let in someone who is not an owner, set
+`DESK_DM_POLICY=pairing`, `restart`, have the owner run `/telegram:access pair <code>` in their own terminal with
+`TELEGRAM_STATE_DIR` set to the state directory, then set it back to `allowlist` and `restart`.
 
 ## B. Operations
 
@@ -65,8 +68,8 @@ keeps `up` from bringing back `pairing` (do not answer strangers in DM with a co
   mobile app and approves permission requests there. The name is stable; the link changes after
   `restart`.
 - **Group access** (who can wake it, who may authorise a deploy, tools) is changed in `config.env` + `restart`; editing `access.json`
-  by hand will be overwritten at the next `up`. DM pairing is stored in `access.json` and
-  `up` does not touch it.
+  by hand will be overwritten at the next `up`. The DM allowlist in `access.json` keeps what is there
+  and gets the owners' ids at each `up` (`scripts/feedback-desk.sh access` writes it without a restart).
 
 ## C. Protocol for the development session
 
