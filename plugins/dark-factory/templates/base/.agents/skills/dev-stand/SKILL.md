@@ -20,7 +20,7 @@ and the project's `scripts/stand.sh` (section "Preview and temporary stands"), n
 ## Dev stand rules (generic, do not change)
 
 1. **Detached, so it outlives the session:** `setsid nohup … >/tmp/<project>_<component>.log 2>&1 </dev/null & disown`. Not as a Bash-tool background job: that would die with the session. `setsid` keeps a `pkill` of the old process from killing your shell.
-2. **Do not kill someone else's process.** Before starting, check what is already running and whose it is: `ss -ltn` and `pgrep -af "<stack processes>"`. Kill only your own processes, with an exact pattern (put the port in the `pkill -f` pattern).
+2. **Do not kill someone else's process.** Before starting, check what is already running and whose it is: `ss -ltn` and `pgrep -af "<stack processes>"`. Kill only your own processes, with an exact pattern (put the port in the `pkill -f` pattern). A `pkill -f` run through `bash -c` also matches that shell's own command line, which holds the pattern, and kills it: run it from a script file, or write the pattern so it does not match itself (`pkill -f '[u]vicorn .*:8000'`).
 3. **Bind the database, Redis and service ports to `127.0.0.1` only.** Outside access goes only through an authenticated tunnel (Tailscale Serve, cloudflared). An open `0.0.0.0:5432` with a default password is how a database gets taken over by a ransomware bot.
 4. **Do not read secrets:** load the environment with `set -a; . .env; set +a` inside the same command; log external API calls without tokens.
 5. **The stand serves the main checkout** (dev mode: `--reload`, vite), not a built image, and follows main after each merge; otherwise "the changes aren't visible". On a provisioned server the server updates it, not a session: `scripts/stand-update.sh` (below) is run by `df-<slug>-stand` on every new commit of main — a session works in its own worktree and may not move the main checkout. If the stand is ever started from another worktree, set the code path explicitly (`PYTHONPATH=<wt>/src` or equivalent).
@@ -72,6 +72,11 @@ on `main`, detached otherwise; never when it has uncommitted changes or sits on 
 once they work by hand: no `git` in it (the checkout is already moved), no background jobs unless rule 7 allows them
 unattended, exit non-zero when the smoke fails.
 
+A stopped server can hold its port for seconds after SIGTERM (graceful shutdown). Start the new one before the port
+is free and it dies with "Address already in use", while "the port listens" and the smoke pass on the old process,
+which exits a moment later: the stand is down and the server does not retry, since nothing new is committed. So wait
+for the port to be free, and judge the new process by its own PID and log, not by the port.
+
 ```bash
 #!/usr/bin/env bash
 # scripts/stand-update.sh — the dev stand on the commit the main checkout is on now (run by df-<slug>-stand)
@@ -79,9 +84,18 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 <dependencies up; migrations>
 <build>
+PORT=<backend port>; LOG=/tmp/<project>_api.log
 pkill -f '<exact pattern of the backend with its port>' || true
-<setsid nohup env … <backend command> >/tmp/<project>_api.log 2>&1 </dev/null & disown>
-<wait until it listens>
+port_busy() { ss -ltnH "sport = :$PORT" | grep -q .; }
+for _ in $(seq 30); do port_busy || break; sleep 1; done
+port_busy && { pkill -9 -f '<exact pattern of the backend with its port>' || true; sleep 1; }
+port_busy && { echo "port $PORT still taken" >&2; exit 1; }
+setsid nohup env … <backend command> >"$LOG" 2>&1 </dev/null & pid=$!; disown
+for _ in $(seq 60); do
+  kill -0 "$pid" 2>/dev/null || { tail -20 "$LOG" >&2; exit 1; }  # the new process died: say why
+  grep -q '<the server's ready line, e.g. Application startup complete>' "$LOG" && break; sleep 1
+done
+kill -0 "$pid" 2>/dev/null && grep -q '<the same ready line>' "$LOG" || { tail -20 "$LOG" >&2; exit 1; }
 <smoke from the section above; exit 1 when it fails>
 ```
 
