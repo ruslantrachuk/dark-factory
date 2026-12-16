@@ -393,6 +393,28 @@ class RoleTest(DeskCase):
         self.assertIn("chat_id -1001", out.stdout)
 
 
+class AccessTest(DeskCase):
+    """DMs default to allowlist: the owners get in without a pairing code, earlier entries stay."""
+
+    def access(self, **env: str) -> dict:
+        out = self.desk("access", DESK_GROUP_ID="-1001", **env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads((self.root / "state/access.json").read_text())
+
+    def test_dms_are_an_allowlist_of_the_owners_by_default(self) -> None:
+        cur = self.access()
+        self.assertEqual(cur["dmPolicy"], "allowlist")
+        self.assertEqual(cur["allowFrom"], ["1", "2"])
+
+    def test_earlier_dm_entries_stay_and_owners_are_not_doubled(self) -> None:
+        (self.root / "state").mkdir()
+        (self.root / "state/access.json").write_text(json.dumps({"allowFrom": ["7", "2"], "pending": {"x": 1}}))
+        cur = self.access()
+        self.assertEqual(cur["allowFrom"], ["7", "2", "1"])
+        self.assertEqual(cur["pending"], {"x": 1})
+        self.assertEqual(list(cur["groups"]), ["-1001"])
+
+
 class PlaceholderCheckTest(DeskCase):
     """`check` looks for unfilled settings; the template's own comments mention <project> and must not count."""
 

@@ -129,13 +129,13 @@ sys.exit(0 if on is True else 1)' &&
   return "$bad"
 }
 
-# access.json comes from the config: the config in the repo is the source of truth. The DM allowFrom
-# (filled by the owner's pairing) and other keys are preserved.
+# access.json comes from the config: the config in the repo is the source of truth. The DM allowFrom gets the
+# owners (DESK_OWNER_IDS); ids already there (an earlier pairing) and other keys are preserved.
 write_access() {
   install -d -m 700 "$DESK_STATE_DIR"
   ACCESS_PATH="$DESK_STATE_DIR/access.json" GROUP_ID="$DESK_GROUP_ID" \
     REQUIRE_MENTION="$DESK_REQUIRE_MENTION" GROUP_ALLOW="$DESK_GROUP_ALLOW" DM_POLICY="$DESK_DM_POLICY" \
-    python3 - <<'PY'
+    OWNER_IDS="$DESK_OWNER_IDS" python3 - <<'PY'
 import json, os
 path = os.environ["ACCESS_PATH"]
 try:
@@ -144,7 +144,8 @@ except Exception:
     cur = {}
 allow = [x.strip() for x in os.environ["GROUP_ALLOW"].split(",") if x.strip()]
 cur["dmPolicy"] = os.environ["DM_POLICY"]
-cur.setdefault("allowFrom", [])
+dm = cur.setdefault("allowFrom", [])
+dm += [x for x in (y.strip() for y in os.environ["OWNER_IDS"].split(",")) if x and x not in dm]
 cur["groups"] = {os.environ["GROUP_ID"]: {
     "requireMention": os.environ["REQUIRE_MENTION"] == "true", "allowFrom": allow}}
 cur.setdefault("ackReaction", "👀")
@@ -410,8 +411,9 @@ case "${1:-status}" in
   restart) down; up ;;
   rules) echo "allow: $(desk_allow_rules)"; echo "deny:  $(desk_deny_rules)" ;;
   role) desk_role ;;
+  access) write_access ;;
   deploy-allowed) deploy_allowed "${2:-}" ;;
   accept) shift; accept_pr "$@" ;;
   release) shift; release_cmd "$@" ;;
-  *) echo "usage: $0 check|status|up|down|restart|rules|role|deploy-allowed <from_id>|accept <PR> <sender-id> <link>|release [--include-unaccepted <sender-id> <link>]" >&2; exit 2 ;;
+  *) echo "usage: $0 check|status|up|down|restart|rules|role|access|deploy-allowed <from_id>|accept <PR> <sender-id> <link>|release [--include-unaccepted <sender-id> <link>]" >&2; exit 2 ;;
 esac
