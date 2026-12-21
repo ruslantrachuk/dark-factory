@@ -35,6 +35,9 @@ no two hands on one file.
 ## After the last slice — the full gate, once
 
 1. The fast suite and lint over the whole branch (`testCmd`, `lintCmd`), and the frontend lane if it was touched.
+   When UI/frontend files changed and the project has a local E2E/browser gate, run it here before dispatching fresh
+   `reviewer` runs so layout, selector, and runtime regressions are fixed before review waves rather than forcing an
+   extra review cycle at merge time.
    The db lane runs here only when the run is told to; otherwise CI runs it and the PR description says so.
 2. Red → `systematic-debugging`: the root cause, never an adjusted test. Commit the fix.
 3. Long commands run synchronously; a background run returns before its outcome is known and counts as failed. One

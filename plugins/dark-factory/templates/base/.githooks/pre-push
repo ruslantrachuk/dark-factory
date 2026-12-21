@@ -174,7 +174,8 @@ if [[ -n "$code_hit" ]]; then
   done <<< "$REFS"
 
   echo "pre-push: running tests (touched $code_hit)..." >&2
-  ( cd "$root/app" && "$PY" -m pytest tests/ -q --tb=short -m "not e2e and not browser" ) >&2
+  # Unset proxy vars for local tests: developer VPN/SOCKS proxies break local httpx/localhost calls while git push keeps them.
+  ( cd "$root/app" && env -u ALL_PROXY -u all_proxy -u HTTP_PROXY -u http_proxy -u HTTPS_PROXY -u https_proxy "$PY" -m pytest tests/ -q --tb=short -m "not e2e and not browser" ) >&2
 
   # Pyramid ratchet: the base share of the declared profile (unit-first — unit,
   # contract-first — integration) must not drop relative to main
@@ -210,7 +211,8 @@ EOF
     exit 1
   fi
   echo "pre-push: e2e gate (touched $e2e_hit)..." >&2
-  ( cd "$root/app" && "$PY" -m pytest tests/e2e -q -m e2e ) >&2
+  # Unset proxy vars for local browser tests while leaving git push itself untouched.
+  ( cd "$root/app" && env -u ALL_PROXY -u all_proxy -u HTTP_PROXY -u http_proxy -u HTTPS_PROXY -u https_proxy "$PY" -m pytest tests/e2e -q -m e2e ) >&2
 fi
 
 exit 0

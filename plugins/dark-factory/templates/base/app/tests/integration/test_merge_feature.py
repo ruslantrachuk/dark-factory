@@ -64,6 +64,15 @@ case "$1 $2" in
       *) if [ -n "${GH_NO_PR:-}" ]; then echo "no pull requests found for branch" >&2; exit 1; fi
          echo "${GH_PR_STATE:-OPEN}" ;;
     esac ;;
+  "pr create"|"pr edit")
+    if [ "$1 $2" = "pr edit" ] && [ -n "${GH_EDIT_ERROR:-}" ]; then echo "$GH_EDIT_ERROR" >&2; exit 1; fi
+    while [ $# -gt 0 ]; do
+      if [ "$1" = "--body-file" ] && [ $# -ge 2 ]; then
+        cp "$2" "$(dirname "$0")/../pr-body"
+        break
+      fi
+      shift
+    done ;;
   "pr checks")
     if [ -n "${GH_NO_CHECKS:-}" ]; then echo "no checks reported on the '$3' branch"; exit 1; fi
     echo "all checks passed" ;;
@@ -319,6 +328,140 @@ def test_new_pr_gets_the_skeleton_and_is_refused_until_filled(feature_clone: Pat
     assert "pr create" in calls
     assert "## Done\n<!--" in calls
     assert "gh pr edit" in result.stderr
+
+
+def test_body_file_missing_fails_before_push_and_pr_create(feature_clone: Path) -> None:
+    missing_file = feature_clone.parent / "does-not-exist.md"
+
+    result = _run_merge(feature_clone, "Fix something", "--body-file", str(missing_file), GH_NO_PR="1")
+
+    assert result.returncode == 1
+    assert "does not exist or is not readable" in result.stderr
+    assert _git(feature_clone, "ls-remote", "origin", BRANCH) == ""
+    calls = _gh_calls(feature_clone)
+    assert "pr create" not in calls
+    assert "pr edit" not in calls
+    assert "pr merge" not in calls
+    assert not _task_closed(feature_clone)
+
+
+@pytest.mark.parametrize(
+    ("body", "missing"),
+    [
+        ("## Done\nx\n\n## Decisions\ny\n", "## Open questions"),
+        ("## Done\nx\n## Decisions\n<!-- comment only -->\n## Open questions\nnone\n", "## Decisions"),
+    ],
+)
+def test_body_file_incomplete_fails_before_push_and_pr_create(
+    feature_clone: Path, body: str, missing: str
+) -> None:
+    body_path = feature_clone.parent / "body.md"
+    body_path.write_text(body, encoding="utf-8")
+
+    result = _run_merge(feature_clone, "Fix something", "--body-file", str(body_path), GH_NO_PR="1")
+
+    assert result.returncode == 1
+    assert f"Missing or empty: {missing}" in result.stderr
+    assert _git(feature_clone, "ls-remote", "origin", BRANCH) == ""
+    calls = _gh_calls(feature_clone)
+    assert "pr create" not in calls
+    assert "pr edit" not in calls
+    assert "pr merge" not in calls
+    assert not _task_closed(feature_clone)
+
+
+@pytest.mark.parametrize("separate", [True, False])
+def test_body_file_creates_new_pr_and_merges_in_one_run(feature_clone: Path, separate: bool) -> None:
+    _set_pr_body(feature_clone, "")
+    body_path = feature_clone.parent / "body.md"
+    body_path.write_text(PR_BODY, encoding="utf-8")
+    flag = ("--body-file", str(body_path)) if separate else (f"--body-file={body_path}",)
+
+    result = _run_merge(feature_clone, "Fix something", *flag, GH_NO_PR="1")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = _gh_calls(feature_clone)
+    assert f"pr create --head {BRANCH} --base main --title Fix something --body-file {body_path}" in calls
+    merge = _merge_call(feature_clone)
+    assert "## Done\nFixed something.\n\n## Decisions\n\nKept the old API." in merge
+    assert "comment does not count" not in merge
+    assert "## Open questions\nnone" in merge
+    assert _task_closed(feature_clone)
+
+
+def test_body_file_updates_open_pr_and_merges(feature_clone: Path) -> None:
+    _set_pr_body(feature_clone, "")
+    body_path = feature_clone.parent / "body.md"
+    body_path.write_text(PR_BODY, encoding="utf-8")
+
+    result = _run_merge(feature_clone, "--body-file", str(body_path))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = _gh_calls(feature_clone)
+    assert f"pr edit {BRANCH} --body-file {body_path}" in calls
+    assert calls.index("pr edit") < calls.index("pr merge")
+    assert "## Done\nFixed something." in _merge_call(feature_clone)
+    assert _task_closed(feature_clone)
+
+
+def test_body_file_edit_failure_cancels_merge(feature_clone: Path) -> None:
+    body_path = feature_clone.parent / "body.md"
+    body_path.write_text(PR_BODY, encoding="utf-8")
+
+    result = _run_merge(feature_clone, "--body-file", str(body_path), GH_EDIT_ERROR="HTTP 500")
+
+    assert result.returncode == 1
+    assert "could not update the PR description" in result.stderr
+    assert "pr merge" not in _gh_calls(feature_clone)
+    assert not _task_closed(feature_clone)
+
+
+def test_body_file_ignored_when_pr_already_merged(feature_clone: Path) -> None:
+    _git(feature_clone, "push", "origin", f"{BRANCH}:main")
+    missing_file = feature_clone.parent / "deleted-after-merge.md"
+
+    result = _run_merge(feature_clone, "--body-file", str(missing_file), GH_PR_STATE="MERGED")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = _gh_calls(feature_clone)
+    assert "pr create" not in calls
+    assert "pr edit" not in calls
+    assert "pr merge" not in calls
+    assert _task_closed(feature_clone)
+
+
+@pytest.mark.parametrize("args", [("--body-file",), ("--body-file=",)])
+def test_body_file_missing_value_exits_2(feature_clone: Path, args: tuple[str, ...]) -> None:
+    result = _run_merge(feature_clone, *args)
+
+    assert result.returncode == 2
+    assert "--body-file needs a" in result.stderr
+    assert _git(feature_clone, "ls-remote", "origin", BRANCH) == ""
+    assert "pr create" not in _gh_calls(feature_clone)
+    assert "pr merge" not in _gh_calls(feature_clone)
+
+
+def test_body_file_relative_path_resolves_from_subdirectory(feature_clone: Path) -> None:
+    subdir = feature_clone / "sub"
+    subdir.mkdir()
+    (subdir / "pr.md").write_text(PR_BODY, encoding="utf-8")
+    _git(feature_clone, "add", "sub/pr.md")
+    _git(feature_clone, "commit", "-m", "chore: add sample body in subdir")
+    _set_pr_body(feature_clone, "")
+    env = _isolated_env(PATH=f"{feature_clone.parent / 'bin'}{os.pathsep}{os.environ['PATH']}", GH_NO_PR="1")
+
+    result = subprocess.run(
+        ["bash", "../scripts/merge-feature.sh", BRANCH, "Fix something", "--body-file", "./pr.md"],
+        cwd=subdir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "pr create" in _gh_calls(feature_clone)
+    assert "pr merge" in _gh_calls(feature_clone)
 
 
 def test_description_goes_into_the_merge_commit(feature_clone: Path) -> None:
