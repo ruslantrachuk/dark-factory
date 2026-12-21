@@ -22,7 +22,8 @@ result if it is proven (see clean_check).
 | **Impact** | what exactly breaks under these conditions |
 
 Not findings (report them in a separate section, do not mix): matters of taste, "for the future",
-hypothetical edge cases without a trigger path, pre-existing defects outside the diff.
+hypothetical edge cases without a trigger path, pre-existing defects outside the diff, and prose or wording
+remarks in session journals or devlogs (so journal edits do not trigger an extra code-review wave).
 
 Severity follows the proven impact, not the category: **critical** (security / data loss /
 crash / broken cross-file contract) · **major** (a material defect of correctness,

@@ -18,14 +18,16 @@
 # The execution queue is optional: a project without one (the solo kit of /dark-factory:init, or
 # no bd on this machine) merges the same way, only the task-closing step is skipped.
 #
-# For one work branch it does: push → PR (find, or create with an empty description skeleton)
+# For one work branch it does: push → PR (find, or create with --body-file or an empty description skeleton)
 # → PR description check → draft → ready → [team: approval check] → wait for green CI
 # → merge (merge commit: subject = the PR title, body = the PR description + trailers)
 # → delete the branch on origin → update the main branch → close the branch's task in the
 # execution queue (local, nothing is committed).
 #
-# Usage: scripts/merge-feature.sh <branch> [PR title] [--skip-ci "<reason>"]
+# Usage: scripts/merge-feature.sh <branch> [PR title] [--body-file <file>] [--skip-ci "<reason>"]
 #   The PR title (human-readable, no fluff) is required when creating a new PR.
+#   --body-file <file> — validate the PR description locally before pushing, pass it when creating
+#   a new PR (or update an existing open PR), and finish the merge in one run.
 #   --skip-ci "<reason>" — CI cannot run (Actions disabled: billing, limits, a platform incident):
 #   the script does not wait for checks, runs the local gate (the pre-push test command) instead,
 #   writes a loud "Merged WITHOUT CI" PR comment and a `CI-skipped:` trailer. Refused at FENCE_LEVEL=team.
@@ -58,7 +60,9 @@
 set -euo pipefail
 
 # Paths below (.claude/fences.env, .githooks/pre-push) are relative: running from a subdirectory
-# broke the transaction tail after the merge had already happened.
+# broke the transaction tail after the merge had already happened. Save the caller's cwd first so
+# a relative --body-file path resolves from where the command was invoked.
+caller_pwd="$(pwd)"
 cd "$(git rev-parse --show-toplevel)"
 
 # The environment may only switch the review requirement ON (team mode for one run), never off.
@@ -86,7 +90,9 @@ CHECKS_APPEAR_TIMEOUT=600
 POLL_INTERVAL=10
 CI_WATCH_RETRIES=3
 
-usage='Usage: scripts/merge-feature.sh <branch> [PR title] [--skip-ci "<reason>"]'
+usage='Usage: scripts/merge-feature.sh <branch> [PR title] [--body-file <file>] [--skip-ci "<reason>"]'
+body_file=""
+body_file_set=""
 skip_ci=""
 skip_ci_set=""
 no_ci=""   # set below when the PR head has no workflow files
@@ -94,6 +100,11 @@ print_bd_id=""
 positional=()
 while [ $# -gt 0 ]; do
   case "$1" in
+    --body-file)
+      [ $# -ge 2 ] || { echo "✗ $1 needs a value. ${usage}" >&2; exit 2; }
+      body_file="$2"; body_file_set=1
+      shift 2 ;;
+    --body-file=*) body_file="${1#*=}"; body_file_set=1; shift ;;
     --skip-ci)
       [ $# -ge 2 ] || { echo "✗ $1 needs a value. ${usage}" >&2; exit 2; }
       skip_ci="$2"; skip_ci_set=1
@@ -108,6 +119,16 @@ done
 branch="${positional[0]:-}"
 title="${positional[1]:-}"
 [ -n "${branch}" ] || { echo "${usage}" >&2; exit 2; }
+if [ -n "${body_file_set}" ]; then
+  if [ -z "${body_file}" ]; then
+    echo "✗ --body-file needs a path. ${usage}" >&2
+    exit 2
+  fi
+  case "${body_file}" in
+    /*) ;;
+    *) body_file="${caller_pwd}/${body_file}" ;;
+  esac
+fi
 
 # One line, no surrounding blanks: the value goes into a trailer and a comment.
 one_line() { printf '%s' "$1" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//'; }
@@ -276,18 +297,21 @@ missing_sections() {
   done
 }
 
-# Reads the PR description into pr_body (comments stripped, trailing blank lines dropped);
-# refuses when a section is missing or empty.
-read_pr_body() {
-  local raw missing
-  if ! raw="$(gh pr view "${branch}" --json body -q .body 2>&1)"; then
-    echo "✗ the PR description could not be read: ${raw}" >&2
-    exit 1
-  fi
+# Validates raw PR description text into pr_body (comments stripped, trailing blank lines dropped);
+# refuses when a required section is missing or empty.
+validate_pr_body_text() {
+  local raw="$1" source="${2:-pr}" missing
   pr_body="$(printf '%s\n' "${raw}" | strip_comments | awk '{ a[NR] = $0 } /[^[:space:]]/ { last = NR } END { for (i = 1; i <= last; i++) print a[i] }')"
   missing="$(missing_sections "${pr_body}")"
   if [ -n "${missing}" ]; then
-    cat >&2 <<EOF
+    if [ "${source}" = "file" ]; then
+      cat >&2 <<EOF
+✗ The PR description in '${body_file}' is incomplete — nothing pushed, merge cancelled.
+  Missing or empty: $(printf '%s' "${missing}" | tr '\n' ',' | sed 's/,$//; s/,/, /g')
+  Fill in ## Done, ## Decisions, ## Open questions ("none" is an answer), then re-run.
+EOF
+    else
+      cat >&2 <<EOF
 ✗ The PR description is the record of this work, and it is incomplete — merge cancelled.
   Missing or empty: $(printf '%s' "${missing}" | tr '\n' ',' | sed 's/,$//; s/,/, /g')
   Fill in ## Done, ## Decisions, ## Open questions (the save skill of base does it; "none" is an answer):
@@ -295,8 +319,20 @@ read_pr_body() {
   (an old gh fails there with "Projects (classic)": gh api -X PATCH repos/<owner>/<repo>/pulls/<number> -F body=@<file>)
   then re-run.
 EOF
+    fi
     exit 1
   fi
+}
+
+# Reads the PR description into pr_body (comments stripped, trailing blank lines dropped);
+# refuses when a section is missing or empty.
+read_pr_body() {
+  local raw
+  if ! raw="$(gh pr view "${branch}" --json body -q .body 2>&1)"; then
+    echo "✗ the PR description could not be read: ${raw}" >&2
+    exit 1
+  fi
+  validate_pr_body_text "${raw}"
 }
 
 # Team mode: the PR must carry an approving review. Read again right before the merge.
@@ -366,6 +402,18 @@ if [ "${pr_state}" = "MERGED" ]; then
     fi
   fi
 else
+  if [ -n "${body_file_set}" ]; then
+    if [ ! -f "${body_file}" ] || [ ! -r "${body_file}" ]; then
+      echo "✗ --body-file '${body_file}' does not exist or is not readable — nothing pushed, merge cancelled" >&2
+      exit 1
+    fi
+    if ! body_file_raw="$(cat "${body_file}" 2>&1)"; then
+      echo "✗ --body-file '${body_file}' could not be read: ${body_file_raw} — nothing pushed, merge cancelled" >&2
+      exit 1
+    fi
+    validate_pr_body_text "${body_file_raw}" file
+  fi
+
   git rev-parse --verify "refs/heads/${branch}" >/dev/null 2>&1 \
     || { echo "✗ branch '${branch}' does not exist locally"; exit 1; }
 
@@ -398,12 +446,20 @@ else
   echo "→ push ${branch}"
   git push origin "${branch}"
 
-  # PR: find an existing one (the draft opened at the start of work) or create it with the
-  # description skeleton — the check below then asks for its sections to be filled in.
+  # PR: find an existing one (the draft opened at the start of work) or create it with --body-file
+  # or the description skeleton — the check below then asks for missing sections to be filled in.
   if [ "${pr_state}" = "NONE" ]; then
     [ -n "${title}" ] || { echo "✗ no PR yet — a human-readable title is needed as the second argument"; exit 1; }
     echo "→ creating PR: ${title}"
-    gh pr create --head "${branch}" --base "${MAIN_BRANCH}" --title "${title}" --body "${PR_SKELETON}"
+    if [ -n "${body_file_set}" ]; then
+      gh pr create --head "${branch}" --base "${MAIN_BRANCH}" --title "${title}" --body-file "${body_file}"
+    else
+      gh pr create --head "${branch}" --base "${MAIN_BRANCH}" --title "${title}" --body "${PR_SKELETON}"
+    fi
+  elif [ "${pr_state}" = "OPEN" ] && [ -n "${body_file_set}" ]; then
+    echo "→ updating PR description from ${body_file}"
+    gh pr edit "${branch}" --body-file "${body_file}" \
+      || { echo "✗ could not update the PR description from '${body_file}' — merge cancelled" >&2; exit 1; }
   fi
 
   echo "→ PR description: ${PR_SECTIONS[*]}"

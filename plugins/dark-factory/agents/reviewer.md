@@ -13,7 +13,8 @@ Read the project's `docs/review-contract.md` first (if the project has none, use
 
 - A finding is valid only when complete: location (file:line), evidence (the code you actually read), the violated
   requirement, a realistic trigger path in this project, and the impact. Taste, "for the future", hypothetical edge
-  cases without a trigger path and pre-existing defects outside the diff are not findings; report them separately.
+  cases without a trigger path, pre-existing defects outside the diff, and prose or wording remarks in session
+  journals or devlogs are not findings; report them separately rather than triggering a code-review wave.
 - Severity follows the proven impact, not the category: critical (security, data loss, crash, broken cross-file
   contract), major (a material defect of correctness, reliability or maintainability), minor (a real local weakness
   with limited effect). Critical and major findings are fixed in this branch; minor ones may be.

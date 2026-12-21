@@ -34,10 +34,11 @@ description: >
      for you") in plain language and the review remarks accepted as known consequences;
    - `## Open questions` — what is left (undone slices, review blockers), each follow-up as a bd task with its id
      (or an issue, without a queue); "none" if nothing is.
-   The description goes to the PR (`gh pr edit --body-file -`, or the run returns it); it is not a file and is not
-   committed.
+   The description is not committed: pass it to `scripts/merge-feature.sh <branch> "<title>" --body-file <file>` for a
+   one-pass PR creation and merge, or update an existing draft PR with `gh pr edit --body-file -` (or return it from the run).
 5. **Commit** the documents, `tasks.md`, the pyramid baseline and the ADR as their own commit on the branch, with the message rules of
    `integrate`. No push from a pipeline run.
 
-Next: push, green CI, your own review, then **`scripts/merge-feature.sh <branch>`** where the project has it (otherwise
-the project's own merge path, the description becoming the merge message).
+Next: push, green CI, your own review, then **`scripts/merge-feature.sh <branch> "<title>" --body-file <file>`** where
+the project has it (or `scripts/merge-feature.sh <branch>` once the PR description is already on GitHub; otherwise the
+project's own merge path, the description becoming the merge message).

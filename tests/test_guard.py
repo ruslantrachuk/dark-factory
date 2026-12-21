@@ -107,6 +107,7 @@ class MergeTest(unittest.TestCase):
 
     def test_merge_feature_script_allowed(self):
         self.assertIsNone(check('scripts/merge-feature.sh feat/PROJ-12-x "Title"'))
+        self.assertIsNone(check('scripts/merge-feature.sh feat/PROJ-12-x "Title" --body-file /tmp/body.md'))
         self.assertIsNone(check("bash scripts/merge-feature.sh feat/PROJ-12-x --skip-ci 'Actions billing'"))
 
     def test_other_gh_allowed(self):
