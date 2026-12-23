@@ -75,7 +75,8 @@ and a `.githooks/pre-push` that runs your test command. From then on:
 - the quota guard steps in at 80 % (no new subagents), 85 % (wrap up) and 90 % (only saving work) of the 5-hour and
   7-day windows, and an unattended session books its own restart for after the reset;
 - you merge with `scripts/merge-feature.sh`: it waits for green CI, or runs your tests locally when the project has no
-  CI, and refuses a PR whose description lacks `## Done`, `## Decisions` and `## Open questions`;
+  CI, and refuses a PR whose description lacks `## Done`, `## Decisions` and `## Open questions`, or one that changes
+  the fence files without the owner's label `fence-change-accepted`;
 - nothing else changes: no board, no server, no new workflow.
 
 Commit what `init` wrote, `.claude/fences.env` above all: an untracked fence file can vanish with `git clean`. If the
@@ -90,7 +91,7 @@ lines of [Install](#install)).
 | Part | What it stops | How to take it alone | Needs | Maturity |
 |---|---|---|---|---|
 | **Seatbelt**: guard + quota guard | force pushes, pushes to `main`, skipped git hooks, the agent editing its own rules; work dying mid-edit at the quota limit | `/dark-factory:init`. The two hooks come together, switched on by `.claude/fences.env`. Optional: `/dark-factory:statusline` gives the quota guard exact numbers for free instead of a short probe request every 10 minutes | Python 3.11+ | mature: on in every project the author runs |
-| **Merge script**: `merge-feature.sh` | merges that skip CI; PRs with no record of what was decided | comes with `init` | `gh`, a GitHub origin | mature: every merge in those projects |
+| **Merge script**: `merge-feature.sh` | merges that skip CI; PRs with no record of what was decided; fence changes merged without the owner | comes with `init` | `gh`, a GitHub origin | mature: every merge in those projects |
 | **Roles**: `tech-lead`, `builder`, `reviewer`, `product-owner`; the `wsjf` skill (value ÷ size ranking); the stage skills `plan`, `build-tdd`, `integrate`, `wrap` | sizing, critique and review done differently each time | installing the plugin is enough: "review this diff as `dark-factory:reviewer`" | — | in daily use, standalone |
 | **Fleet**: `/dark-factory:provision-server`, `/dark-factory:factory-status`, `/dark-factory:pause`, `/dark-factory:resume` | sessions gone after a reboot; no single view of several projects; an idle project still running everything | list your project paths, one per line, in `~/.config/dark-factory/projects` | Linux, systemd user units, tmux | runs on one server |
 | **Vulnerability watch**: `/dark-factory:vulns` | a critical CVE in a pinned package sitting in production unnoticed | ask the session to check vulnerabilities; on a factory server the nightly janitor does it and opens a fix session for a critical one (`VULN_AUTOFIX_MIN`, `VULN_RELEASE` in session.env) | `python3`, network to api.osv.dev | new: one live fix on a real project |
@@ -202,4 +203,5 @@ MIT, see [LICENSE](LICENSE); third-party components: [THIRD_PARTY_NOTICES.md](TH
 Ideas and techniques were borrowed from [pavel-molyanov/molyanov-ai-dev](https://github.com/pavel-molyanov/molyanov-ai-dev)
 (MIT), [OpenSpec](https://github.com/Fission-AI/OpenSpec), [beads](https://github.com/steveyegge/beads), the
 `openspec-to-beads` skill in [lucastamoios/celeiro](https://github.com/lucastamoios/celeiro) (ours is a rewrite inspired
-by it) and the [Superpowers](https://github.com/obra/superpowers) plugin for Claude Code.
+by it) the [Superpowers](https://github.com/obra/superpowers) plugin for Claude Code, and
+[ratchet](https://github.com/itsthecsguy/ratchet) (checking a change against the rules of its base commit).
